@@ -1,0 +1,50 @@
+# secrets
+.env
+.env.*
+!.env.example
+
+# python
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+.ipynb_checkpoints/
+
+# data and models (reproduced by `make data` / `make train`; DVC tracks pointers)
+data/raw/*
+data/processed/*
+!data/raw/.gitkeep
+!data/processed/.gitkeep
+!data/raw/manifest.json
+!data/processed/splits.json
+models/*
+!models/.gitkeep
+!models/*.dvc
+!models/*.json
+mlruns/
+mlartifacts/
+rag/chroma/
+*.cdf
+*.hdf5
+*.h5
+*.nc
+*.parquet
+
+# node
+node_modules/
+web/dist/
+web/.vercel/
+
+# os / editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# claude local settings
+.claude/settings.local.json
