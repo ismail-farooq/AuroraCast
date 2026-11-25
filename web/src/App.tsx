@@ -1,122 +1,80 @@
-import { useState } from 'react'
-import heroImg from './assets/hero.png'
-import reactLogo from './assets/react.svg'
-import viteLogo from './assets/vite.svg'
+import { useEffect, useMemo, useState } from 'react'
+import Globe from './components/Globe'
+import { ChatPanel, ColorPanel, ConditionsPanel, ForecastPanel, ObserverPanel } from './components/Panels'
+import { type ColorLut, type Rendering, loadLut } from './lib/colorLut'
+import { observe } from './lib/observer'
+import type { Conditions, DataSource, KpForecastPoint, OvalGrid } from './lib/types'
+import { MockSource } from './mock/mockSource'
 import './App.css'
 
-function App() {
-  const [count, setCount] = useState(0)
+const source: DataSource = new MockSource()
+
+export default function App() {
+  const [lut, setLut] = useState<ColorLut | null>(null)
+  const [cond, setCond] = useState<Conditions | null>(null)
+  const [kp, setKp] = useState<KpForecastPoint[]>([])
+  const [horizon, setHorizon] = useState(0)
+  const [oval, setOval] = useState<OvalGrid | null>(null)
+  const [rendering, setRendering] = useState<Rendering>('camera')
+  const [observer, setObserver] = useState<{ lat: number; lon: number } | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [panelOpen, setPanelOpen] = useState(true)
+
+  useEffect(() => {
+    loadLut().then(setLut).catch((e) => setError(String(e)))
+    source.conditions().then(setCond).catch((e) => setError(String(e)))
+    source.kpForecast().then(setKp).catch((e) => setError(String(e)))
+  }, [])
+
+  useEffect(() => {
+    let alive = true
+    source
+      .oval(horizon)
+      .then((o) => alive && setOval(o))
+      .catch((e) => setError(String(e)))
+    return () => {
+      alive = false
+    }
+  }, [horizon])
+
+  const time = useMemo(() => (oval ? new Date(oval.time) : new Date()), [oval])
+  const answer = useMemo(
+    () => (observer && oval && lut ? observe(observer.lat, observer.lon, time, oval, lut) : null),
+    [observer, oval, lut, time],
+  )
 
   return (
-    <>
-      <section id="center">
-        <div className="hero">
-          <img src={heroImg} className="base" width="170" height="179" alt="" />
-          <img src={reactLogo} className="framework" alt="React logo" />
-          <img src={viteLogo} className="vite" alt="Vite logo" />
-        </div>
-        <div>
-          <h1>Get started</h1>
-          <p>
-            Edit <code>src/App.tsx</code> and save to test <code>HMR</code>
-          </p>
-        </div>
-        <button
-          type="button"
-          className="counter"
-          onClick={() => setCount((count) => count + 1)}
-        >
-          Count is {count}
+    <div className="app">
+      <header className="topbar">
+        <h1>Aurora Forecast</h1>
+        {source.isMock && (
+          <span className="badge mock" title={source.name}>
+            MOCK DATA<span className="long">, not a forecast</span>
+          </span>
+        )}
+        <button className="toggle" onClick={() => setPanelOpen((o) => !o)} aria-expanded={panelOpen}>
+          {panelOpen ? 'Hide panel' : 'Show panel'}
         </button>
-      </section>
-
-      <div className="ticks"></div>
-
-      <section id="next-steps">
-        <div id="docs">
-          <svg className="icon" role="presentation" aria-hidden="true">
-            <use href="/icons.svg#documentation-icon"></use>
-          </svg>
-          <h2>Documentation</h2>
-          <p>Your questions, answered</p>
-          <ul>
-            <li>
-              <a href="https://vite.dev/" target="_blank">
-                <img className="logo" src={viteLogo} alt="" />
-                Explore Vite
-              </a>
-            </li>
-            <li>
-              <a href="https://react.dev/" target="_blank">
-                <img className="button-icon" src={reactLogo} alt="" />
-                Learn more
-              </a>
-            </li>
-          </ul>
+      </header>
+      <main className="globe-wrap">
+        <Globe time={time} oval={oval} lut={lut} rendering={rendering} observer={observer} onPick={(lat, lon) => setObserver({ lat, lon })} />
+        <div className="legend">
+          <span className="sw solid" /> aurora edge (expected)
+          <span className="sw dashed" /> uncertainty band
+          <span className="sw twl" /> sun at −12° (dark beyond)
+          <span className="sw dot" /> observer
         </div>
-        <div id="social">
-          <svg className="icon" role="presentation" aria-hidden="true">
-            <use href="/icons.svg#social-icon"></use>
-          </svg>
-          <h2>Connect with us</h2>
-          <p>Join the Vite community</p>
-          <ul>
-            <li>
-              <a href="https://github.com/vitejs/vite" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#github-icon"></use>
-                </svg>
-                GitHub
-              </a>
-            </li>
-            <li>
-              <a href="https://chat.vite.dev/" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#discord-icon"></use>
-                </svg>
-                Discord
-              </a>
-            </li>
-            <li>
-              <a href="https://x.com/vite_js" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#x-icon"></use>
-                </svg>
-                X.com
-              </a>
-            </li>
-            <li>
-              <a href="https://bsky.app/profile/vite.dev" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#bluesky-icon"></use>
-                </svg>
-                Bluesky
-              </a>
-            </li>
-          </ul>
-        </div>
-      </section>
-
-      <div className="ticks"></div>
-      <section id="spacer"></section>
-    </>
+        {error && <div className="error">{error}</div>}
+      </main>
+      {panelOpen && (
+        <aside className="panel">
+          <ForecastPanel pts={kp} horizon={horizon} setHorizon={setHorizon} time={time} />
+          <ObserverPanel a={answer} />
+          <ConditionsPanel c={cond} />
+          <ColorPanel rendering={rendering} setRendering={setRendering} />
+          <ChatPanel />
+        </aside>
+      )}
+    </div>
   )
 }
-
-export default App

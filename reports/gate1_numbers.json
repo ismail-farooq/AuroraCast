@@ -1,0 +1,17 @@
+{
+ "dmsp_removed": {
+  "input": 30517974,
+  "missing": 0,
+  "negative_or_huge": 1347,
+  "spike": 7526,
+  "kept": 30509101
+ },
+ "domain_threshold_range": [
+  46.25237169546983,
+  61.92818364355065
+ ],
+ "madrigal_vs_spdf_log10_median": 0.0606202557682991,
+ "lag_median_err_min": 0.29287102955217204,
+ "lag_within_10min": 0.5902264603093365,
+ "dmsp_rows": 3068547
+}

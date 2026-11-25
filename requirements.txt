@@ -146,6 +146,8 @@ colorama==0.4.6
     #   pytest
     #   tqdm
     #   typer
+colour-science==0.4.7
+    # via aurora (pyproject.toml)
 comm==0.2.3
     # via
     #   ipykernel
@@ -582,6 +584,7 @@ numpy==2.2.6
     #   aacgmv2
     #   cdflib
     #   chromadb
+    #   colour-science
     #   contourpy
     #   h5py
     #   lightgbm
@@ -590,6 +593,7 @@ numpy==2.2.6
     #   numba
     #   onnxruntime
     #   pandas
+    #   pymsis
     #   scikit-learn
     #   scipy
     #   seaborn
@@ -826,6 +830,8 @@ pygtrie==2.6.2
     #   dvc-data
     #   scmrepo
     #   sqltrie
+pymsis==0.13.0
+    # via aurora (pyproject.toml)
 pynndescent==0.7.0
     # via umap-learn
 pyparsing==3.3.3

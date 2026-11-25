@@ -614,6 +614,31 @@ def ncei_raw_ssj_days(sat: int, year: int, month: int) -> set[date]:
     return out
 
 
+def fetch_spdf_ssj_day(sat: int, day: date, _listing: dict | None = None) -> Path | None:
+    """Download one SPDF SSJ CDF (v1.1.x), reduce to SSJ_KEEP columns, delete the CDF.
+
+    Returns the parquet path, or None if SPDF has no file for that sat-day. Used for the
+    Madrigal cross-check (notebook 02), not as a training source.
+    """
+    out = RAW / "dmsp" / "spdf" / str(day.year) / f"spdf_f{sat}_{day:%Y%m%d}.parquet"
+    if out.exists():
+        return out
+    cache = _listing if _listing is not None else {}
+    key = (sat, day.year)
+    if key not in cache:
+        cache[key] = list_spdf_ssj(sat, day.year)
+    names = [n for n in cache[key] if f"_{day:%Y%m%d}_" in n]
+    if not names:
+        return None
+    url = URL_SPDF_SSJ.format(sat=sat, year=day.year) + names[-1]
+    cdf = download(url, out.with_suffix(".cdf"))
+    try:
+        _to_parquet(reduce_spdf_ssj_cdf(cdf, sat), out)
+    finally:
+        cdf.unlink(missing_ok=True)
+    return out
+
+
 def madrigal_identity() -> dict[str, str]:
     """Madrigal download identity from .env (MADRIGAL_USER_*). Raises if unset."""
     _load_dotenv()

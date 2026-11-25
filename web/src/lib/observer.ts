@@ -1,0 +1,68 @@
+// Observer-mode answer computed in the browser from the oval grid. In Phase 8 the API's
+// /visibility endpoint (same geometry, src/aurora/color.py) replaces this.
+import type { OvalGrid } from './types'
+import { type ColorLut, lookup } from './colorLut'
+import { bearingDeg, compass, distanceKm, elevationDeg, sunElevationDeg } from './geo'
+
+export const VISIBLE_5577_R = 1000 // about the naked-eye threshold for green aurora (assumption)
+const MIN_ELEV_DEG = 5 // horizon obstructions and extinction
+
+export interface ObserverAnswer {
+  lat: number
+  lon: number
+  sunElevDeg: number
+  darkness: 'dark' | 'twilight' | 'daylight'
+  verdict: 'overhead' | 'high' | 'low on horizon' | 'not visible'
+  direction: string | null
+  elevationDeg: number | null
+  brightestR: number | null
+  distanceKm: number | null
+  colorNote: string
+}
+
+export function observe(lat: number, lon: number, time: Date, oval: OvalGrid, lut: ColorLut): ObserverAnswer {
+  const sun = sunElevationDeg(time, lat, lon)
+  const darkness = sun < -12 ? 'dark' : sun < -6 ? 'twilight' : 'daylight'
+  let best: { score: number; el: number; brg: number; r5577: number; d: number; red: boolean } | null = null
+  for (const c of oval.cells) {
+    const d = distanceKm(lat, lon, c.lat, c.lon)
+    if (d > 2000) continue
+    const { i5577, i6300 } = lookup(lut, c.eavgKev, c.efluxMwM2, 'camera')
+    // green base at ~110 km, red top at ~250 km: whichever is seen higher above the horizon
+    const elG = elevationDeg(110, d)
+    const elR = elevationDeg(250, d)
+    const candidates = [
+      { el: elG, r: i5577, red: false },
+      { el: elR, r: i6300 * 0.3, red: true }, // the eye is far less sensitive to 630 nm
+    ]
+    for (const k of candidates) {
+      if (k.el < MIN_ELEV_DEG || k.r < VISIBLE_5577_R) continue
+      const score = Math.log10(k.r) + k.el / 30
+      if (!best || score > best.score) best = { score, el: k.el, brg: bearingDeg(lat, lon, c.lat, c.lon), r5577: k.r, d, red: k.red }
+    }
+  }
+  const base = { lat, lon, sunElevDeg: sun, darkness } as const
+  if (!best || darkness === 'daylight') {
+    return {
+      ...base,
+      verdict: 'not visible',
+      direction: null,
+      elevationDeg: null,
+      brightestR: best ? best.r5577 : null,
+      distanceKm: null,
+      colorNote: darkness === 'daylight' ? 'Sun is up (above -6 deg): aurora is not visible.' : 'No aurora above the threshold within view.',
+    }
+  }
+  const verdict = best.el > 60 ? 'overhead' : best.el > 20 ? 'high' : 'low on horizon'
+  return {
+    ...base,
+    verdict,
+    direction: compass(best.brg),
+    elevationDeg: best.el,
+    brightestR: best.r5577,
+    distanceKm: best.d,
+    colorNote: best.red
+      ? 'Mostly the red upper part (630 nm) is in view; cameras show it far better than eyes.'
+      : 'Green (557.7 nm) is the most likely color; faint aurora looks grey-white to the eye.',
+  }
+}

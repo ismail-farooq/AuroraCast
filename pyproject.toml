@@ -23,6 +23,8 @@ dependencies = [
   "h5py>=3.10",           # DMSP SSJ files (Madrigal) and GOES-R are HDF5/netCDF4
   "aacgmv2>=2.6",         # magnetic latitude / MLT
   "scipy>=1.12",
+  "pymsis>=0.10",          # NRLMSIS 2.x neutral atmosphere (color physics, nb06)
+  "colour-science>=0.4.4", # CIE colour matching + scotopic luminosity (nb06)
   # ml
   "scikit-learn>=1.5",    # includes HDBSCAN (sklearn.cluster.HDBSCAN)
   "lightgbm>=4.3",
