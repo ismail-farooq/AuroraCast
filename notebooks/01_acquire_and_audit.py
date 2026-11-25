@@ -25,7 +25,6 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -229,64 +228,137 @@ if gap_yrs:
 fy.tail(12)
 
 # %% [markdown]
-# ## DMSP SSJ (Madrigal, storm-stratified sample)
+# ## DMSP SSJ (Madrigal, storm-prioritised sample)
 #
-# The days come from `aurora.io.stratified_days`: every day with max Kp >= 4-, plus every 3rd
-# quiet day (weight 3). Each sat-day is reduced to |Madrigal mlat| >= 40 deg. The download log
-# `coverage.csv` records ok / not_in_madrigal / error for every attempted sat-day.
+# Strata by daily max Kp: G5, G4, G3, G2, G1, active (Kp >= 4-), quiet. Download order is every
+# storm/active day, most severe stratum first and shuffled within each stratum, then a random
+# third of quiet days in random order (`aurora.io.download_plan`). Each sat-day is reduced to
+# |Madrigal mlat| >= 40 deg. Weights are post hoc: population days / days with data, per stratum
+# (`aurora.io.dmsp_day_weights`). **All DMSP counts below that describe the climatology are
+# weighted.** Raw counts are labelled as such.
 
 # %%
 mad = RAW / "dmsp" / "madrigal"
-sample = pd.read_csv(mad / "sample_days.csv", parse_dates=["day"])
-cov_d = pd.read_csv(mad / "coverage.csv", parse_dates=["day"]) if (mad / "coverage.csv").exists() else None
-note(f"\n- DMSP sample: {len(sample):,} days 2010-2024 ({int(sample.active.sum()):,} with max Kp >= 4-, "
-     f"{int((~sample.active).sum()):,} quiet at weight 3).")  # fmt: skip
-if cov_d is not None:
-    att = cov_d.merge(sample[["day"]], on="day")
-    done_frac = att.day.nunique() / len(sample)
-    note(f"- Download progress: {att.day.nunique():,}/{len(sample):,} sample days attempted ({done_frac:.0%}).")
-    tab = att.assign(year=att.day.dt.year).pivot_table(
-        index="year", columns="sat", values="status", aggfunc=lambda s: (s == "ok").mean()
-    )
-    note("\n**Fraction of attempted sample days with a Madrigal file, by satellite and year:**\n")
-    note(tab.round(2).to_markdown())
-    errs = att[att.status.str.startswith("error")]
-    note(f"- Errors (retry on next run): {len(errs)} sat-days")
-    tab
-
-# %% [markdown]
-# Passes per storm level. A pass is a contiguous high-latitude segment (|mlat| >= 50, one
-# hemisphere, no gaps > 60 s; `aurora.cleaning.pass_ids`). Its storm level is the NOAA G level
-# of the 3-hour GFZ Kp interval containing the pass midpoint.
+pop = pd.read_csv(mad / "population_days.csv", parse_dates=["day"])
+plan = pd.read_csv(mad / "download_plan.csv", parse_dates=["day"])
+cov_d = pd.read_csv(mad / "coverage.csv", parse_dates=["day"])
+note(f"\n- DMSP population 2010-2024: {len(pop):,} days; planned sample {len(plan):,} days "
+     "(all storm/active days + random third of quiet days).")  # fmt: skip
+prog = io.dmsp_progress(pop.assign(day=pop.day.dt.date), plan.assign(day=plan.day.dt.date), cov_d)
+note("\n**Download progress by stratum (also in data/raw/dmsp/madrigal/progress.md):**\n")
+note(prog.round(3).to_markdown())
+note("- `gb_downloaded` misses about 90 sat-days fetched before byte logging was added (2026-11-25).")
+prog
 
 # %%
+att = cov_d.merge(pop[["day", "stratum"]], on="day")
+tab = att.assign(year=att.day.dt.year).pivot_table(
+    index="year", columns="sat", values="status", aggfunc=lambda s: (s == "ok").mean()
+)
+note("\n**Fraction of attempted days with a Madrigal file, by satellite and year (raw, unweighted):**\n")
+note(tab.round(2).to_markdown())
+st = att.status.where(~att.status.str.startswith("error"), "error").value_counts()
+note(f"- Sat-day status counts: {st.to_dict()}")
+tab
+
+# %% [markdown]
+# ### Passes per storm level (weighted)
+# A pass is a contiguous high-latitude segment (|mlat| >= 50, one hemisphere, no gaps > 60 s;
+# `aurora.cleaning.pass_ids`) lasting at least 2 min. Its storm level is the NOAA G level of the
+# 3-hour GFZ Kp interval containing the pass midpoint. This is a per-pass level, so a G4 day
+# also contributes passes at lower levels.
+
+# %%
+wts = io.dmsp_day_weights()
+wmap = dict(zip(pd.to_datetime(wts.day), wts.weight, strict=True))
 files = sorted(mad.glob("*/dms_*e.parquet"))
 pass_rows = []
 for f in files:
-    d = pd.read_parquet(f, columns=["time", "sat", "mlat", "el_i_ener", "el_m_ener"]).sort_values("time")
+    d = pd.read_parquet(f, columns=["time", "sat", "mlat", "el_i_ener"]).sort_values("time")
     d["pid"] = cleaning.pass_ids(d.time, d.mlat)
-    g = d[d.pid >= 0].groupby("pid")
-    p = g.agg(t0=("time", "min"), t1=("time", "max"), n=("time", "size"), mlat=("mlat", "mean"),
-              eflux_nan=("el_i_ener", lambda x: x.isna().mean()))  # fmt: skip
+    p = d[d.pid >= 0].groupby("pid").agg(t0=("time", "min"), t1=("time", "max"), mlat=("mlat", "mean"),
+                                         eflux_nan=("el_i_ener", lambda x: x.isna().mean()))  # fmt: skip
     p["sat"] = int(d.sat.iloc[0])
     pass_rows.append(p)
-if pass_rows:
-    passes = pd.concat(pass_rows, ignore_index=True)
-    passes["tmid"] = passes.t0 + (passes.t1 - passes.t0) / 2
-    kp_idx = gfz.set_index("time")["kp"].sort_index()
-    passes["kp"] = kp_idx.reindex(passes.tmid.dt.floor("3h")).to_numpy()
-    passes["g"] = cleaning.g_level(passes.kp)
-    passes["hemi"] = np.where(passes.mlat > 0, "N", "S")
-    passes["dur_min"] = (passes.t1 - passes.t0).dt.total_seconds() / 60
-    passes = passes[passes.dur_min >= 2]  # drop fragments at file edges
-    gp = pd.crosstab(passes.g.astype("Int64"), [passes.sat], margins=True).rename_axis(index="G level")
-    note(f"\n- DMSP passes (>= 2 min) so far: {len(passes):,}; median duration {passes.dur_min.median():.1f} min; "
-         f"electron energy flux missing in {passes.eflux_nan.mean():.1%} of in-pass samples.")  # fmt: skip
-    note("\n**DMSP passes per NOAA G level and satellite (sample days downloaded so far):**\n")
-    note(gp.to_markdown())
-    gp
-else:
-    note("- DMSP passes: no reduced files yet.")
+passes = pd.concat(pass_rows, ignore_index=True)
+passes["dur_min"] = (passes.t1 - passes.t0).dt.total_seconds() / 60
+passes = passes[passes.dur_min >= 2].copy()
+passes["tmid"] = passes.t0 + (passes.t1 - passes.t0) / 2
+kp_idx = gfz.set_index("time")["kp"].sort_index()
+passes["kp"] = kp_idx.reindex(passes.tmid.dt.floor("3h")).to_numpy()
+passes["g"] = cleaning.g_level(passes.kp)
+passes["weight"] = passes.tmid.dt.floor("D").dt.tz_localize(None).map(wmap)
+passes["G level"] = passes.g.astype("Int64")
+gp_raw = pd.crosstab(passes["G level"], passes.sat, margins=True)
+gp_w = passes.pivot_table(index="G level", columns="sat", values="weight", aggfunc="sum",
+                          margins=True).round(0)  # fmt: skip
+note(f"\n- DMSP passes (>= 2 min) on disk: {len(passes):,}; median {passes.dur_min.median():.1f} min; "
+     f"electron energy flux missing in {passes.eflux_nan.mean():.1%} of in-pass samples.")  # fmt: skip
+note("\n**Passes per G level and satellite: raw counts**\n")
+note(gp_raw.to_markdown())
+note("\n**Passes per G level: weighted (estimated passes in the full 2010-2024 population)**\n")
+note(gp_w.to_markdown())
+gp_w
+
+# %% [markdown]
+# ### Coverage during G4-G5 intervals, and the May 2024 gap
+# For each 3-hour interval with Kp >= 7- (G4+) in 2010-2024, the table lists which satellites
+# have at least one high-latitude pass whose midpoint falls inside it. When Madrigal has no file,
+# NCEI's raw SSJ archive is checked to tell "not processed by Madrigal" apart from "no SSJ data".
+
+# %%
+g45 = gfz[(gfz.time >= "2010-01-01") & (gfz.time < "2025-01-01") & (cleaning.g_level(gfz.kp) >= 4)].copy()
+g45["g"] = cleaning.g_level(g45.kp).astype(int)
+have = passes.assign(slot=passes.tmid.dt.floor("3h")).groupby("slot").sat.agg(lambda s: set(s))
+cov_ok = cov_d[cov_d.status == "ok"].groupby(cov_d.day.dt.date).sat.agg(set)
+attempted = set(cov_d.day.dt.date) | {
+    pd.Timestamp(f.stem[4:12]).date() for f in files
+}
+ncei_cache: dict[tuple[int, int, int], set] = {}
+
+
+def ncei_has(sat: int, d) -> bool:
+    k = (sat, d.year, d.month)
+    if k not in ncei_cache:
+        ncei_cache[k] = io.ncei_raw_ssj_days(sat, d.year, d.month)
+    return d in ncei_cache[k]
+
+
+rows = []
+for r in g45.itertuples():
+    d = r.time.date()
+    sats_pass = have.get(r.time, set())
+    row = {"interval_start": r.time.strftime("%Y-%m-%d %H:%M"), "G": r.g, "kp": round(r.kp, 2),
+           "downloaded": d in attempted}  # fmt: skip
+    for s in (16, 17, 18):
+        if s in sats_pass:
+            row[f"F{s}"] = "pass"
+        elif d in cov_ok.index and s in cov_ok[d]:
+            row[f"F{s}"] = "file, no pass"
+        elif d not in attempted:
+            row[f"F{s}"] = "not yet"
+        else:
+            row[f"F{s}"] = "raw only (NCEI)" if ncei_has(s, d) else "no data"
+    rows.append(row)
+g45tab = pd.DataFrame(rows)
+n_int = len(g45tab)
+n_dl = int(g45tab.downloaded.sum())
+miss = {s: int((g45tab[f"F{s}"].isin(["raw only (NCEI)", "no data"])).sum()) for s in (16, 17, 18)}
+none = int(((g45tab[["F16", "F17", "F18"]] != "pass").all(axis=1) & g45tab.downloaded).sum())
+note(f"\n- G4-G5 intervals 2010-2024: {n_int} (3-hour Kp >= 7-) on {g45.time.dt.date.nunique()} days; "
+     f"downloaded so far: {n_dl}.")  # fmt: skip
+note(f"- Intervals with no Madrigal file, by satellite: F16 {miss[16]}, F17 {miss[17]}, F18 {miss[18]}. "
+     f"Downloaded intervals with no pass from any satellite: {none}.")  # fmt: skip
+note("\n**Satellite coverage during every G4-G5 interval:**\n")
+note(g45tab.to_markdown(index=False))
+may = g45tab[g45tab.interval_start.str.startswith("2024-05")]
+note(f"\n- **May 2024 (Gannon storm):** {len(may)} G4-G5 intervals; "
+     + "; ".join(f"F{s}: {may[f'F{s}'].value_counts().to_dict()}" for s in (16, 17, 18)))
+note("- **Decision (2026-11-25): the May 2024 storm days use F18 only.** Madrigal has no F16/F17 "
+     "files for them. NCEI has the raw SSJ/5 counts, but calibrating raw counts to flux is a "
+     "stretch item with its own validation plan (PLAN.md), not part of the core project. "
+     "Split (B)'s May 2024 hold-out therefore tests on F18 passes only.")
+g45tab
 
 # %% [markdown]
 # ## Write the report

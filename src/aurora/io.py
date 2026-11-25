@@ -17,7 +17,7 @@ import json
 import os
 import re
 import time
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -596,6 +596,24 @@ def list_spdf_ssj(sat: int, year: int) -> list[str]:
     )
 
 
+URL_NCEI_SSJ = "https://www.ncei.noaa.gov/data/dmsp-space-weather-sensors/access/f{sat}/ssj/{year}/{month:02d}/"
+
+
+def ncei_raw_ssj_days(sat: int, year: int, month: int) -> set[date]:
+    """Days with a raw SSJ/5 file (j5fSSYYDDD.gz) at NCEI for one satellite-month.
+
+    Used only to tell "Madrigal never processed this day" apart from "no SSJ data at all".
+    """
+    r = session().get(URL_NCEI_SSJ.format(sat=sat, year=year, month=month), timeout=120)
+    if r.status_code == 404:
+        return set()
+    r.raise_for_status()
+    out = set()
+    for yy, doy in re.findall(rf"j5f{sat:02d}(\d{{2}})(\d{{3}})\.gz", r.text):
+        out.add(date(2000 + int(yy), 1, 1) + timedelta(days=int(doy) - 1))
+    return out
+
+
 def madrigal_identity() -> dict[str, str]:
     """Madrigal download identity from .env (MADRIGAL_USER_*). Raises if unset."""
     _load_dotenv()
@@ -749,24 +767,67 @@ def madrigal_ssj_index(year: int, workers: int = 6, cache_dir: Path | None = Non
     return df
 
 
-def stratified_days(
-    kp: pd.DataFrame, start: str, end: str, kp_active: float = 11 / 3, quiet_every: int = 3
-) -> pd.DataFrame:
-    """Storm-stratified day sample from 3-hourly Kp (columns time, kp).
+KP_ACTIVE = 11 / 3  # Kp 4-
+# Day strata by daily max Kp, most severe first. This is also the download priority order.
+STRATA = ["G5", "G4", "G3", "G2", "G1", "active", "quiet"]
 
-    Keeps every day whose max Kp >= `kp_active` (default 4-, i.e. 3.667) and every
-    `quiet_every`-th remaining day in date order (systematic, so seasons and years stay balanced).
-    `weight` is the inverse sampling rate (1 for active days, `quiet_every` for quiet days), so
-    climatological statistics and metrics can be reweighted.
+
+def day_population(kp: pd.DataFrame, start: str, end: str) -> pd.DataFrame:
+    """Every day in [start, end) with its daily max Kp and stratum (G5..G1, active, quiet).
+
+    `active` means max Kp >= 4- but below G1. Days with no valid Kp are dropped.
     """
+    from aurora.cleaning import g_level
+
     k = kp[(kp.time >= pd.Timestamp(start, tz="UTC")) & (kp.time < pd.Timestamp(end, tz="UTC"))]
-    daily = k.set_index("time")["kp"].where(lambda x: x >= 0).resample("1D").max()
+    daily = k.set_index("time")["kp"].where(lambda x: x >= 0).resample("1D").max().dropna()
     df = pd.DataFrame({"day": daily.index.date, "kp_max": daily.to_numpy()})
-    df["active"] = df.kp_max >= kp_active - 1e-6
-    quiet_rank = (~df.active).cumsum().where(~df.active)
-    df["selected"] = df.active | ((quiet_rank - 1) % quiet_every == 0)
-    df["weight"] = np.where(df.active, 1, quiet_every)
-    return df[df.selected].drop(columns="selected").reset_index(drop=True)
+    g = g_level(df.kp_max).astype(int)
+    df["stratum"] = np.where(g > 0, "G" + pd.Series(g).astype(str), "quiet")
+    df.loc[(g == 0) & (df.kp_max >= KP_ACTIVE - 1e-6), "stratum"] = "active"
+    return df.reset_index(drop=True)
+
+
+def download_plan(
+    pop: pd.DataFrame, quiet_frac: float = 1 / 3, seed: int = 2024, keep: Iterable[date] = ()
+) -> pd.DataFrame:
+    """Priority-ordered day list: all storm/active days (G5 first, shuffled within each
+    stratum), then a random `quiet_frac` subset of quiet days in random order.
+
+    Because each stratum is a random permutation, stopping at any point leaves a random
+    subsample of the strata reached so far. `stratum_weights` turns it into unbiased weights.
+    Quiet days in `keep` (already downloaded) are always part of the quiet subset.
+    """
+    rng = np.random.default_rng(seed)
+    parts = []
+    for s in STRATA:
+        d = pop[pop.stratum == s]
+        if s == "quiet":
+            kept = d[d.day.isin(set(keep))]
+            rest = d[~d.day.isin(set(keep))]
+            n_more = max(int(round(len(d) * quiet_frac)) - len(kept), 0)
+            rest = rest.iloc[rng.permutation(len(rest))[:n_more]]
+            d = pd.concat([kept, rest])
+        parts.append(d.iloc[rng.permutation(len(d))])
+    plan = pd.concat(parts, ignore_index=True)
+    plan["priority"] = np.arange(len(plan))
+    return plan
+
+
+def stratum_weights(pop: pd.DataFrame, sampled_days: Iterable[date]) -> pd.DataFrame:
+    """Post-hoc inverse-probability weights per stratum: N_population / N_sampled.
+
+    `sampled_days` should be the days that actually have DMSP data, so the weights stay correct
+    even if the download stopped early or Madrigal lacks some days. That assumes missingness
+    is random within a stratum, which notebook 01 checks. Returns stratum, n_pop, n_sampled,
+    weight. A stratum with no sampled days gets weight NaN and is flagged by the caller.
+    """
+    s = set(sampled_days)
+    n_pop = pop.groupby("stratum").size()
+    n_smp = pop[pop.day.isin(s)].groupby("stratum").size()
+    out = pd.DataFrame({"n_pop": n_pop, "n_sampled": n_smp}).reindex(STRATA).fillna(0).astype(int)
+    out["weight"] = (out.n_pop / out.n_sampled.replace(0, np.nan)).astype(float)
+    return out.rename_axis("stratum").reset_index()
 
 
 def dl_dmsp_madrigal(
@@ -774,8 +835,11 @@ def dl_dmsp_madrigal(
     sats: Iterable[int] = (16, 17, 18),
     workers: int = 3,
     min_abs_mlat: float = 40.0,
+    on_progress: Callable[[pd.DataFrame], None] | None = None,
 ) -> pd.DataFrame:
     """Download Madrigal SSJ files for `days`, reduce to |mlat| >= `min_abs_mlat`, delete HDF5.
+
+    Days are processed in the order given. `on_progress(coverage)` is called every 10 days.
 
     Resumable: sat-days already reduced are skipped. Every attempted sat-day is logged to
     data/raw/dmsp/madrigal/coverage.csv with status ok / not_in_madrigal / error. That log
@@ -795,17 +859,21 @@ def dl_dmsp_madrigal(
         if all(p.exists() for p in done.values()):
             return [{"day": day, "sat": s, "status": "ok", "rows": None} for s in sats]
 
-        def row(s: int, status: str, n: int | None = None, path: str | None = None) -> dict:
-            return {"day": day, "sat": s, "status": status, "rows": n, "path": path}
+        def row(
+            s: int, status: str, n: int | None = None, path: str | None = None, nbytes: int = 0
+        ) -> dict:
+            return {"day": day, "sat": s, "status": status, "rows": n, "path": path,
+                    "bytes_dl": nbytes}  # fmt: skip
 
         def fetch(s: int, server_path: str) -> dict:
             pq = done[s]
             h5 = pq.with_suffix(".hdf5")
             try:
                 download_madrigal(server_path, h5)
+                nbytes = h5.stat().st_size
                 d = reduce_madrigal_ssj(h5, min_abs_mlat=min_abs_mlat)
                 _to_parquet(d, pq)
-                return row(s, "ok", len(d), server_path)
+                return row(s, "ok", len(d), server_path, nbytes)
             except FileNotFoundError:
                 return row(s, "not_found", 0, server_path)
             except Exception as e:  # noqa: BLE001
@@ -834,21 +902,29 @@ def dl_dmsp_madrigal(
                         rows[s] = fetch(s, files[s])
         return [{k: v for k, v in r.items() if k != "path"} for r in rows.values()]
 
-    days = sorted(days)
+    days = list(days)  # keep the caller's priority order (see download_plan)
     results: list[dict] = []
     with ThreadPoolExecutor(workers) as ex:
         for i, rows in enumerate(ex.map(one_day, days), 1):
             results.extend(rows)
-            if i % 25 == 0 or i == len(days):
+            if i % 10 == 0 or i == len(days):
                 cov = pd.DataFrame(results)
                 if cov_path.exists():
                     old = pd.read_csv(cov_path, parse_dates=["day"])
                     old["day"] = old["day"].dt.date
-                    cov = pd.concat([old, cov]).drop_duplicates(["day", "sat"], keep="last")
+                    # Newest row wins, except a resumed "ok" row (no transfer, bytes 0) must not
+                    # erase the byte count of the original download: sort by bytes (stable, so
+                    # ties keep old-then-new order) and keep the last row per sat-day.
+                    cov = pd.concat([old, cov], ignore_index=True)
+                    cov["bytes_dl"] = cov["bytes_dl"].fillna(0)
+                    cov = cov.sort_values("bytes_dl", kind="stable")
+                    cov = cov.drop_duplicates(["day", "sat"], keep="last")
                 cov.sort_values(["day", "sat"]).to_csv(cov_path, index=False)
                 results = []
                 ok = (cov.status == "ok").sum()
                 print(f"   {i}/{len(days)} days; coverage log: {ok} ok sat-days", flush=True)
+                if on_progress is not None:
+                    on_progress(cov)
     cov = pd.read_csv(cov_path, parse_dates=["day"])
     size = sum(p.stat().st_size for p in base.glob("*/dms_*e.parquet"))
     record("Madrigal CEDAR", "dmsp_madrigal", URL_MADRIGAL, cov_path, rows=int((cov.status == "ok").sum()),
@@ -858,18 +934,112 @@ def dl_dmsp_madrigal(
     return cov
 
 
+def dmsp_day_weights(base: Path | None = None) -> pd.DataFrame:
+    """Per-day DMSP sample weights from what is actually downloaded: day, stratum, weight.
+
+    weight = population days in the stratum / days with data in the stratum. All DMSP
+    training (`sample_weight=`) and every DMSP metric must use this column (CLAUDE.md rule).
+    Strata with no downloaded day are absent, and the caller must report them.
+    """
+    base = base or RAW / "dmsp" / "madrigal"
+    pop = pd.read_csv(base / "population_days.csv", parse_dates=["day"])
+    pop["day"] = pop.day.dt.date
+    have = {
+        date(int(p.stem[4:8]), int(p.stem[8:10]), int(p.stem[10:12]))
+        for p in base.glob("*/dms_*e.parquet")
+    }
+    w = stratum_weights(pop, have).set_index("stratum")["weight"]
+    out = pop[pop.day.isin(have)][["day", "stratum", "kp_max"]].copy()
+    out["weight"] = out.stratum.map(w)
+    return out.reset_index(drop=True)
+
+
+def dmsp_progress(pop: pd.DataFrame, plan: pd.DataFrame, cov: pd.DataFrame) -> pd.DataFrame:
+    """Per-stratum download progress: population and planned days, days attempted, days with
+    data, ok sat-days, GB transferred, GB kept, and the current post-hoc weight."""
+    cov = cov.copy()
+    cov["day"] = pd.to_datetime(cov["day"]).dt.date
+    cov = cov.merge(pop[["day", "stratum"]], on="day", how="left")
+    kept = {
+        (date(int(p.stem[4:8]), int(p.stem[8:10]), int(p.stem[10:12])), int(p.stem.split("_")[2][:-1])): p.stat().st_size
+        for p in (RAW / "dmsp" / "madrigal").glob("*/dms_*e.parquet")
+    }  # fmt: skip
+    cov["bytes_kept"] = [kept.get((d, s), 0) for d, s in zip(cov.day, cov.sat, strict=True)]
+    ok_days = cov.loc[cov.status == "ok", "day"].unique()
+    w = stratum_weights(pop, ok_days).set_index("stratum")
+    g = cov.groupby("stratum")
+    out = pd.DataFrame(
+        {
+            "pop_days": pop.groupby("stratum").size(),
+            "planned_days": plan.groupby("stratum").size(),
+            "attempted_days": g.day.nunique(),
+            "days_with_data": cov[cov.status == "ok"].groupby("stratum").day.nunique(),
+            "ok_sat_days": g.status.apply(lambda s: int((s == "ok").sum())),
+            "gb_downloaded": g.bytes_dl.sum() / 1e9 if "bytes_dl" in cov else np.nan,
+            "gb_kept": g.bytes_kept.sum() / 1e9,
+        }
+    ).reindex(STRATA)
+    out["weight_now"] = w["weight"]
+    out = out.fillna({c: 0 for c in out.columns if c != "weight_now"})
+    out.loc["total"] = out.drop(columns="weight_now").sum()
+    return out.rename_axis("stratum")
+
+
 def dl_dmsp_sample(start: str = "2010-01-01", end: str = "2025-01-01") -> None:
-    """Storm-stratified DMSP download (user-approved 2026-11-24): sample days, then Madrigal."""
+    """Storm-prioritised DMSP download (user-approved 2026-11-24/25).
+
+    Order: G5, G4, G3, G2, G1, active (max Kp >= 4-) days, each stratum shuffled; then a random
+    third of quiet days in random order. Stopping at any point leaves a usable sample: weights
+    come from `stratum_weights` on the days actually downloaded. Progress by stratum is written
+    to data/raw/dmsp/madrigal/progress.md every 10 days.
+    """
+    base = RAW / "dmsp" / "madrigal"
+    base.mkdir(parents=True, exist_ok=True)
     kp = parse_gfz_kp(RAW / "indices" / "gfz_kp_since_1932.txt")
-    days = stratified_days(kp, start, end)
-    out = RAW / "dmsp" / "madrigal" / "sample_days.csv"
-    out.parent.mkdir(parents=True, exist_ok=True)
-    days.to_csv(out, index=False)
-    print(
-        f"   {len(days)} days ({int(days.active.sum())} active, {int((~days.active).sum())} quiet)",
-        flush=True,
-    )
-    dl_dmsp_madrigal(days.day)
+    pop = day_population(kp, start, end)
+    # Days already on disk (the coverage log can lag a few days behind the files).
+    already = {
+        date(int(p.stem[4:8]), int(p.stem[8:10]), int(p.stem[10:12]))
+        for p in base.glob("*/dms_*e.parquet")
+    }
+    plan = download_plan(pop, keep=already)
+    pop.to_csv(base / "population_days.csv", index=False)
+    plan.to_csv(base / "download_plan.csv", index=False)
+    print(f"   plan: {len(plan)} days; " + ", ".join(f"{s} {n}" for s, n in plan.stratum.value_counts().reindex(STRATA).items()), flush=True)  # fmt: skip
+
+    storm_days = set(plan.loc[plan.stratum != "quiet", "day"])
+    quiet_days = set(plan.loc[plan.stratum == "quiet", "day"])
+    state = {"storm_done_logged": False}
+
+    def progress(cov: pd.DataFrame) -> None:
+        tab = dmsp_progress(pop, plan, cov)
+        att = set(pd.to_datetime(cov["day"]).dt.date)
+        n_storm, n_quiet = len(att & storm_days), len(att & quiet_days)
+        tot = tab.loc["total"]
+        print(
+            f"   VOLUME {datetime.now(UTC):%Y-%m-%d %H:%M}Z | downloaded {tot.gb_downloaded:.1f} GB | "
+            f"kept {tot.gb_kept:.2f} GB | storm+active {n_storm}/{len(storm_days)} days | "
+            f"quiet {n_quiet}/{len(quiet_days)} days",
+            flush=True,
+        )
+        if n_storm >= len(storm_days) and not state["storm_done_logged"]:
+            state["storm_done_logged"] = True
+            print(
+                f"   *** ALL STORM + ACTIVE DAYS DONE at {tot.gb_downloaded:.1f} GB downloaded. "
+                "Quiet days continue; stop any time (Stop-Process) and weights adjust. ***",
+                flush=True,
+            )
+        now = datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC")
+        (base / "progress.md").write_text(
+            f"# DMSP download progress ({now})\n\n"
+            "Order: G5 -> G4 -> G3 -> G2 -> G1 -> active (Kp >= 4-) -> random third of quiet days.\n"
+            "`weight_now` = population days / days with data in that stratum (what training would "
+            "use if stopped now).\n\n" + tab.round(3).to_markdown() + "\n",
+            encoding="utf-8",
+        )
+        tab.to_csv(base / "progress.csv")
+
+    dl_dmsp_madrigal(plan.day, on_progress=progress)
 
 
 def dl_dmsp_spdf(
@@ -946,8 +1116,12 @@ def snapshot_rtsw(outdir: Path) -> list[Path]:
 # Download orchestration
 # --------------------------------------------------------------------------------------
 def _to_parquet(df: pd.DataFrame, path: Path) -> Path:
+    """Write parquet atomically (tmp file + rename): a killed process never leaves a partial
+    file that a resumed download would mistake for a finished one."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    df.to_parquet(path, index=False)
+    tmp = path.with_suffix(path.suffix + ".part")
+    df.to_parquet(tmp, index=False)
+    tmp.replace(path)
     return path
 
 
