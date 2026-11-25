@@ -715,13 +715,19 @@ MADRIGAL_SSJ_1D = [
 ]  # fmt: skip
 
 
-def reduce_madrigal_ssj(path: Path, min_abs_mlat: float | None = None) -> pd.DataFrame:
+def reduce_madrigal_ssj(
+    path: Path, min_abs_mlat: float | None = None, min_abs_aacgm: float | None = None
+) -> pd.DataFrame:
     """Madrigal SSJ HDF5 -> 1-s table of position + integrated electron/ion quantities.
 
     Units as published: el_i_ener / ion_i_ener eV cm^-2 s^-1 sr^-1, el_i_flux cm^-2 s^-1 sr^-1,
     el_m_ener / ion_m_ener eV, gdalt km. Madrigal `mlat`/`mlt` are kept for reference only;
     AACGM coordinates are computed in notebook 02. The 19-channel spectra and the redundant
     Table Layout (about 98% of the file) are dropped.
+
+    Cuts: `min_abs_mlat` filters on Madrigal's own mlat (main download, 2026-11-24).
+    `min_abs_aacgm` filters on AACGM-v2 latitude computed here from geodetic position (G2+
+    re-download, 2026-11-25), which is complete above the cut in every longitude sector.
     """
     import h5py
 
@@ -734,6 +740,11 @@ def reduce_madrigal_ssj(path: Path, min_abs_mlat: float | None = None) -> pd.Dat
             out[k] = g[k][:].astype("float32")
     if min_abs_mlat is not None:
         out = out[out["mlat"].abs() >= min_abs_mlat].reset_index(drop=True)
+    if min_abs_aacgm is not None:
+        from aurora.coords import geo_to_aacgm
+
+        a, _, _ = geo_to_aacgm(out["time"], out["gdlat"], out["glon"], out["gdalt"])
+        out = out[np.abs(a) >= min_abs_aacgm].reset_index(drop=True)
     return out
 
 
@@ -859,10 +870,17 @@ def dl_dmsp_madrigal(
     days: Iterable[date],
     sats: Iterable[int] = (16, 17, 18),
     workers: int = 3,
-    min_abs_mlat: float = 40.0,
+    min_abs_mlat: float | None = 40.0,
     on_progress: Callable[[pd.DataFrame], None] | None = None,
+    base_dir: Path | None = None,
+    min_abs_aacgm: float | None = None,
+    manifest_name: str = "dmsp_madrigal",
 ) -> pd.DataFrame:
-    """Download Madrigal SSJ files for `days`, reduce to |mlat| >= `min_abs_mlat`, delete HDF5.
+    """Download Madrigal SSJ files for `days`, reduce, delete HDF5.
+
+    Reduction cut: |Madrigal mlat| >= `min_abs_mlat` (main download) or, if `min_abs_aacgm` is
+    given, |AACGM| >= `min_abs_aacgm` computed locally (G2+ re-download). Output goes to
+    `base_dir` (default data/raw/dmsp/madrigal).
 
     Days are processed in the order given. `on_progress(coverage)` is called every 10 days.
 
@@ -874,9 +892,11 @@ def dl_dmsp_madrigal(
 
     madrigal_identity()  # fail fast
     sats = sorted(set(sats))
-    base = RAW / "dmsp" / "madrigal"
+    base = base_dir or RAW / "dmsp" / "madrigal"
     cov_path = base / "coverage.csv"
     base.mkdir(parents=True, exist_ok=True)
+    if min_abs_aacgm is not None:
+        min_abs_mlat = None
 
     def one_day(day: date) -> list[dict]:
         out_dir = base / str(day.year)
@@ -896,7 +916,7 @@ def dl_dmsp_madrigal(
             try:
                 download_madrigal(server_path, h5)
                 nbytes = h5.stat().st_size
-                d = reduce_madrigal_ssj(h5, min_abs_mlat=min_abs_mlat)
+                d = reduce_madrigal_ssj(h5, min_abs_mlat=min_abs_mlat, min_abs_aacgm=min_abs_aacgm)
                 _to_parquet(d, pq)
                 return row(s, "ok", len(d), server_path, nbytes)
             except FileNotFoundError:
@@ -952,11 +972,36 @@ def dl_dmsp_madrigal(
                     on_progress(cov)
     cov = pd.read_csv(cov_path, parse_dates=["day"])
     size = sum(p.stat().st_size for p in base.glob("*/dms_*e.parquet"))
-    record("Madrigal CEDAR", "dmsp_madrigal", URL_MADRIGAL, cov_path, rows=int((cov.status == "ok").sum()),
+    record("Madrigal CEDAR", manifest_name, URL_MADRIGAL, cov_path, rows=int((cov.status == "ok").sum()),
            start=cov.day.min().date(), end=cov.day.max().date(),
-           notes=f"SSJ flux/energy reduced to |mlat|>={min_abs_mlat}; sats {sats}; "
-                 f"{size / 1e9:.2f} GB parquet; storm-stratified days (see sample_days.csv)")  # fmt: skip
+           notes=(f"SSJ flux/energy reduced to |AACGM|>={min_abs_aacgm} (local)" if min_abs_aacgm is not None
+                  else f"SSJ flux/energy reduced to |Madrigal mlat|>={min_abs_mlat}")
+                 + f"; sats {sats}; {size / 1e9:.2f} GB parquet; days from download_plan.csv")  # fmt: skip
     return cov
+
+
+G2_AACGM_DIR = RAW / "dmsp" / "madrigal_g2_aacgm45"
+
+
+def g2plus_days(base: Path | None = None) -> list[date]:
+    """G2+ days (G5 first), from the population written by the main download."""
+    base = base or RAW / "dmsp" / "madrigal"
+    pop = pd.read_csv(base / "population_days.csv", parse_dates=["day"])
+    order = {"G5": 0, "G4": 1, "G3": 2, "G2": 3}
+    g = pop[pop.stratum.isin(order)].copy()
+    g["o"] = g.stratum.map(order)
+    return [d.date() for d in g.sort_values(["o", "day"]).day]
+
+
+def dl_dmsp_g2_aacgm45() -> None:
+    """Re-download all G2+ days with a local |AACGM| >= 45 cut (user-approved 2026-11-25).
+
+    Written to data/raw/dmsp/madrigal_g2_aacgm45/ next to the original reductions, which stay
+    untouched. Notebook 02 prefers these files for G2+ sat-days."""
+    days = g2plus_days()
+    print(f"   G2+ re-download: {len(days)} days, |AACGM| >= 45 cut", flush=True)
+    dl_dmsp_madrigal(days, base_dir=G2_AACGM_DIR, min_abs_aacgm=45.0,
+                     manifest_name="dmsp_madrigal_g2_aacgm45")  # fmt: skip
 
 
 def dmsp_day_weights(base: Path | None = None) -> pd.DataFrame:
@@ -1249,6 +1294,7 @@ SOURCES = {
     "donki": dl_donki,
     "goes_flares": dl_goes_flares,
     "dmsp_madrigal": lambda: dl_dmsp_sample(),
+    "dmsp_g2_aacgm45": dl_dmsp_g2_aacgm45,
 }
 
 
