@@ -16,9 +16,3 @@ repos:
         files: ^(src|api|rag|tests|scripts)/
       - id: ruff-format
         files: ^(src|api|rag|tests|scripts)/
-  - repo: https://github.com/mwouts/jupytext
-    rev: v1.16.6
-    hooks:
-      - id: jupytext
-        args: ["--sync"]
-        files: ^notebooks/.*\.(py|ipynb)$

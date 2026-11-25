@@ -19,7 +19,8 @@ dependencies = [
   "httpx>=0.27",
   "python-dotenv>=1.0",
   "tqdm>=4.66",
-  "cdflib>=1.3",          # DMSP SSJ files are CDF
+  "cdflib>=1.3",          # DMSP SSJ files (SPDF) are CDF
+  "h5py>=3.10",           # DMSP SSJ files (Madrigal) and GOES-R are HDF5/netCDF4
   "aacgmv2>=2.6",         # magnetic latitude / MLT
   "scipy>=1.12",
   # ml

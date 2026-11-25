@@ -308,6 +308,8 @@ h11==0.16.0
     #   httpcore
     #   httpcore2
     #   uvicorn
+h5py==3.16.0
+    # via aurora (pyproject.toml)
 hf-xet==1.8.0 ; platform_machine == 'AMD64' or platform_machine == 'ARM64' or platform_machine == 'aarch64' or platform_machine == 'amd64' or platform_machine == 'arm64' or platform_machine == 'x86_64'
     # via huggingface-hub
 httpcore==1.0.9
@@ -581,6 +583,7 @@ numpy==2.2.6
     #   cdflib
     #   chromadb
     #   contourpy
+    #   h5py
     #   lightgbm
     #   matplotlib
     #   mlflow

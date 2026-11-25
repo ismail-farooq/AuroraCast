@@ -18,6 +18,7 @@ setup:
 	uv venv --python 3.11 .venv
 	uv pip install --python $(PY) -r requirements.txt -e .
 	cd web && npm install
+	$(PY) -m ipykernel install --sys-prefix --name aurora --display-name "Python (aurora)"
 	$(PY) -m pre_commit install
 
 lock:  ## re-resolve requirements.txt from pyproject.toml
@@ -33,7 +34,7 @@ notebooks:
 	@for nb in $(NOTEBOOKS); do \
 	  echo "== $$nb"; \
 	  $(PY) -m jupytext --to ipynb $$nb || exit 1; \
-	  $(PY) -m papermill $${nb%.py}.ipynb $${nb%.py}.ipynb --cwd notebooks || exit 1; \
+	  $(PY) -m papermill -k aurora $${nb%.py}.ipynb $${nb%.py}.ipynb --cwd notebooks || exit 1; \
 	done
 
 train:
