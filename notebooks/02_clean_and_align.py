@@ -141,6 +141,7 @@ for s, g in dmsp.groupby("sat"):
 dmsp["pass_key"] = np.where(dmsp.pass_id >= 0, dmsp.sat.astype(int) * 10_000_000 + dmsp.pass_id, -1)
 w = io.dmsp_day_weights()
 w["day"] = pd.to_datetime(w["day"]).dt.date
+WEIGHTS = w
 dmsp["day"] = dmsp.time.dt.date
 dmsp = dmsp.merge(w[["day", "stratum", "weight"]], on="day", how="left")
 note(f"- DMSP 10-s bins: {len(dmsp):,} ({dmsp.in_domain.mean():.1%} in domain), {dmsp.pass_key.nunique() - 1:,} passes, "
@@ -148,6 +149,34 @@ note(f"- DMSP 10-s bins: {len(dmsp):,} ({dmsp.in_domain.mean():.1%} in domain), 
      f"Bins without a weight: {dmsp.weight.isna().sum()}.")  # fmt: skip
 note(f"- Mean energy at the 30 keV cap (any 1-s sample in bin): {(dmsp.eavg_sat_frac > 0).mean():.2%} of bins; "
      f"mean energy undefined (flux < 0.01 mW m^-2): {dmsp.eavg_kev.isna().mean():.1%} of bins.")  # fmt: skip
+
+# %%
+# %% [markdown]
+# ### G3+ storm coverage at 45-60 deg AACGM by longitude sector (gate 1 request)
+# Storm-time aurora reaches down to these latitudes. A pass counts in a sector if it has at
+# least one 10-s bin with 45 <= |AACGM MLat| < 60 there. Its storm level is the G level of the
+# 3-h GFZ Kp interval containing that bin. `in_domain` shows how much of each sector's band
+# lies above its download-cut threshold (bins below it may be missing).
+
+# %%
+gfz_kp = io.parse_gfz_kp(RAW / "indices" / "gfz_kp_since_1932.txt")
+kp3 = gfz_kp.set_index("time")["kp"].where(lambda k: k >= 0)
+band = dmsp[(dmsp.mlat.abs() >= 45) & (dmsp.mlat.abs() < 60) & (dmsp.pass_key >= 0)].copy()
+band["g"] = cleaning.g_level(kp3.reindex(band.time.dt.floor("3h")).to_numpy())
+band = band[band.g >= 3]
+band["sector"] = (np.mod(band.glon, 360) // 30 * 30).astype(int)
+g3 = band.groupby(["hemi", "sector"]).agg(
+    passes=("pass_key", "nunique"), bins=("time", "size"), in_domain=("in_domain", "mean"),
+    g4plus_passes=("pass_key", lambda s: s[band.loc[s.index, "g"] >= 4].nunique()),
+).reset_index()  # fmt: skip
+g3_tab = g3.pivot(index="sector", columns="hemi", values=["passes", "g4plus_passes", "in_domain"]).round(2)
+g3_tab.columns = [f"{a}_{b}" for a, b in g3_tab.columns]
+note(f"\n- G3+ passes with bins at 45-60 deg |AACGM|: {band.pass_key.nunique():,} passes, {len(band):,} bins "
+     f"({band.in_domain.mean():.0%} of them inside the sector domain).")  # fmt: skip
+note("\n**G3+ storm passes at 45-60 deg |AACGM MLat|, by 30-deg geographic longitude sector:**\n")
+note(g3_tab.fillna(0).to_markdown())
+SUMMARY["g3_band_passes"] = int(band.pass_key.nunique())
+g3_tab
 
 # %%
 dom = dmsp[dmsp.in_domain]
