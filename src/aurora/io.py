@@ -996,6 +996,7 @@ def g2plus_days(base: Path | None = None) -> list[date]:
 
 
 DMSP_WORKERS = 3  # parallel days for the DMSP downloads; set by `download --workers`
+DMSP_SKIP_STRATA: set[str] = set()  # strata left out of this run; set by `download --skip-strata`
 
 
 def dl_dmsp_g2_aacgm45() -> None:
@@ -1114,7 +1115,12 @@ def dl_dmsp_sample(start: str = "2010-01-01", end: str = "2025-01-01") -> None:
         )
         tab.to_csv(base / "progress.csv")
 
-    dl_dmsp_madrigal(plan.day, workers=DMSP_WORKERS, on_progress=progress)
+    run = plan[~plan.stratum.isin(DMSP_SKIP_STRATA)]
+    if DMSP_SKIP_STRATA:
+        print(f"   skipping strata {sorted(DMSP_SKIP_STRATA)} this run ({len(plan) - len(run)} planned "
+              "days left out; already-downloaded days are kept, rerun without the flag to resume)",
+              flush=True)  # fmt: skip
+    dl_dmsp_madrigal(run.day, workers=DMSP_WORKERS, on_progress=progress)
 
 
 def dl_dmsp_spdf(
@@ -1379,6 +1385,8 @@ def main(argv: list[str] | None = None) -> None:
     d.add_argument("--workers", type=int, default=None,
                    help="parallel days for DMSP downloads (default 3)")  # fmt: skip
     d.add_argument("--keep-awake", action="store_true", help="prevent idle sleep (Windows)")
+    d.add_argument("--skip-strata", nargs="*", choices=STRATA, default=[],
+                   help="DMSP sample: leave these strata out of this run (resumable later)")  # fmt: skip
     sub.add_parser("snapshot-rtsw")
     args = ap.parse_args(argv)
     if args.cmd == "snapshot-rtsw":
@@ -1388,6 +1396,7 @@ def main(argv: list[str] | None = None) -> None:
     if args.workers:
         global DMSP_WORKERS
         DMSP_WORKERS = args.workers
+    DMSP_SKIP_STRATA.update(args.skip_strata)
     if args.keep_awake:
         _prevent_idle_sleep()
     if args.stall_minutes > 0:
