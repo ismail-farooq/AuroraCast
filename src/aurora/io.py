@@ -97,6 +97,7 @@ def download(
                 with open(tmp, "wb") as f:
                     for chunk in r.iter_content(1 << 20):
                         f.write(chunk)
+                        heartbeat()
             tmp.replace(dest)
             return dest
         except (requests.RequestException, OSError):
@@ -951,6 +952,7 @@ def dl_dmsp_madrigal(
     results: list[dict] = []
     with ThreadPoolExecutor(workers) as ex:
         for i, rows in enumerate(ex.map(one_day, days), 1):
+            heartbeat()
             results.extend(rows)
             if i % 10 == 0 or i == len(days):
                 cov = pd.DataFrame(results)
@@ -1298,6 +1300,70 @@ SOURCES = {
 }
 
 
+EXIT_STALLED = 75  # supervisor (scripts/run_dmsp_downloads.ps1) restarts on this code
+
+
+class Watchdog:
+    """Tracks progress heartbeats; `stalled(now)` is True after `limit_s` without one."""
+
+    def __init__(self, limit_s: float, clock: Callable[[], float] = time.monotonic) -> None:
+        self.limit_s = limit_s
+        self.clock = clock
+        self.last = clock()
+
+    def beat(self) -> None:
+        self.last = self.clock()
+
+    def stalled(self, now: float | None = None) -> bool:
+        return ((self.clock() if now is None else now) - self.last) > self.limit_s
+
+
+_WATCHDOG: Watchdog | None = None
+
+
+def heartbeat() -> None:
+    """Record download progress (no-op unless a watchdog is running)."""
+    if _WATCHDOG is not None:
+        _WATCHDOG.beat()
+
+
+def _start_watchdog(limit_s: float) -> None:
+    """Exit the whole process with EXIT_STALLED if no heartbeat arrives for `limit_s` seconds.
+
+    Network reads can hang indefinitely after a sleep/resume; a clean exit lets the supervisor
+    restart a resumable download instead of waiting forever."""
+    import threading
+
+    global _WATCHDOG
+    _WATCHDOG = Watchdog(limit_s)
+
+    def loop() -> None:
+        while True:
+            time.sleep(30)
+            if _WATCHDOG is not None and _WATCHDOG.stalled():
+                print(
+                    f"   STALLED: no progress for {limit_s / 60:.0f} min; exiting for restart",
+                    flush=True,
+                )
+                os._exit(EXIT_STALLED)
+
+    threading.Thread(target=loop, daemon=True).start()
+
+
+def _prevent_idle_sleep() -> None:
+    """Windows only: keep the system from idle-sleeping while this process runs.
+
+    Uses SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED). This changes no power
+    settings and is released when the process exits. A closed lid or an explicit Sleep still
+    sleeps the machine."""
+    if os.name != "nt":
+        return
+    import ctypes
+
+    es_continuous, es_system_required = 0x80000000, 0x00000001
+    ctypes.windll.kernel32.SetThreadExecutionState(es_continuous | es_system_required)
+
+
 def main(argv: list[str] | None = None) -> None:
     """CLI entry point."""
     ap = argparse.ArgumentParser(prog="python -m aurora.io")
@@ -1305,12 +1371,19 @@ def main(argv: list[str] | None = None) -> None:
     d = sub.add_parser("download")
     d.add_argument("--all", action="store_true")
     d.add_argument("--source", nargs="*", choices=sorted(SOURCES), default=[])
+    d.add_argument("--stall-minutes", type=float, default=20.0,
+                   help="exit with code 75 if no progress for this long (0 = off)")  # fmt: skip
+    d.add_argument("--keep-awake", action="store_true", help="prevent idle sleep (Windows)")
     sub.add_parser("snapshot-rtsw")
     args = ap.parse_args(argv)
     if args.cmd == "snapshot-rtsw":
         for p in snapshot_rtsw(RAW / "live" / "rtsw"):
             print(p)
         return
+    if args.keep_awake:
+        _prevent_idle_sleep()
+    if args.stall_minutes > 0:
+        _start_watchdog(args.stall_minutes * 60)
     names = sorted(SOURCES) if args.all else args.source
     failures = {}
     for n in names:
