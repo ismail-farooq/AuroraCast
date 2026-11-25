@@ -995,6 +995,9 @@ def g2plus_days(base: Path | None = None) -> list[date]:
     return [d.date() for d in g.sort_values(["o", "day"]).day]
 
 
+DMSP_WORKERS = 3  # parallel days for the DMSP downloads; set by `download --workers`
+
+
 def dl_dmsp_g2_aacgm45() -> None:
     """Re-download all G2+ days with a local |AACGM| >= 45 cut (user-approved 2026-11-25).
 
@@ -1002,7 +1005,7 @@ def dl_dmsp_g2_aacgm45() -> None:
     untouched. Notebook 02 prefers these files for G2+ sat-days."""
     days = g2plus_days()
     print(f"   G2+ re-download: {len(days)} days, |AACGM| >= 45 cut", flush=True)
-    dl_dmsp_madrigal(days, base_dir=G2_AACGM_DIR, min_abs_aacgm=45.0,
+    dl_dmsp_madrigal(days, workers=DMSP_WORKERS, base_dir=G2_AACGM_DIR, min_abs_aacgm=45.0,
                      manifest_name="dmsp_madrigal_g2_aacgm45")  # fmt: skip
 
 
@@ -1111,7 +1114,7 @@ def dl_dmsp_sample(start: str = "2010-01-01", end: str = "2025-01-01") -> None:
         )
         tab.to_csv(base / "progress.csv")
 
-    dl_dmsp_madrigal(plan.day, on_progress=progress)
+    dl_dmsp_madrigal(plan.day, workers=DMSP_WORKERS, on_progress=progress)
 
 
 def dl_dmsp_spdf(
@@ -1373,6 +1376,8 @@ def main(argv: list[str] | None = None) -> None:
     d.add_argument("--source", nargs="*", choices=sorted(SOURCES), default=[])
     d.add_argument("--stall-minutes", type=float, default=20.0,
                    help="exit with code 75 if no progress for this long (0 = off)")  # fmt: skip
+    d.add_argument("--workers", type=int, default=None,
+                   help="parallel days for DMSP downloads (default 3)")  # fmt: skip
     d.add_argument("--keep-awake", action="store_true", help="prevent idle sleep (Windows)")
     sub.add_parser("snapshot-rtsw")
     args = ap.parse_args(argv)
@@ -1380,6 +1385,9 @@ def main(argv: list[str] | None = None) -> None:
         for p in snapshot_rtsw(RAW / "live" / "rtsw"):
             print(p)
         return
+    if args.workers:
+        global DMSP_WORKERS
+        DMSP_WORKERS = args.workers
     if args.keep_awake:
         _prevent_idle_sleep()
     if args.stall_minutes > 0:
