@@ -30,6 +30,10 @@ this file. Numbers come from `reports/gate2_04.md` and its supplements unless st
   are a 477-day sample with weight 8.47.
 - **Location-only removal (old cut).** 8 testable southern cells at 45-50 deg show +0.37 dex
   (kept minus removed), all near 0.003 mW m^-2. Accepted as immaterial at gate 2.
+- **Bad sat-day in the data: F18 2024-05-31.** Every in-domain 10-s bin that day has electron
+  energy flux exactly 0 (28 passes; 0.02% of passes; no other all-zero sat-day). This is likely
+  an instrument or processing fault, not a quiet day. It is in both test periods, and it is the
+  largest single "miss" in notebook 07. Cleaning does not remove it yet (proposed fix pending).
 - **Aurora colour** is a physics-derived estimate from predicted flux and mean energy. There
   is no ground truth.
 

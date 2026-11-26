@@ -361,6 +361,30 @@ def grid_flux_features(
     return out[FLUX_FEATURES]
 
 
+def track_flux_features(
+    inp: FeatureInputs,
+    time: pd.Series,
+    mlat: pd.Series,
+    mlt: pd.Series,
+    sat: pd.Series | int,
+) -> pd.DataFrame:
+    """FLUX_FEATURES for arbitrary sample times and positions (e.g. 10-s DMSP bins).
+
+    Time-level features are computed once per unique minute (the time floored to the minute)
+    and joined back. Solar-wind windows (t - W, t] contain the same 1-min samples for t and its
+    minute floor, and Kp/Dst/F10.7 intervals end on the hour, so only the UT/day-of-year terms
+    differ, by under 60 s."""
+    t = pd.Series(pd.DatetimeIndex(time)).dt.floor("min")
+    um = pd.DatetimeIndex(t.unique())
+    tl = time_level_flux_features(inp, um).set_index(um)
+    out = tl.reindex(t).reset_index(drop=True)
+    pos = position_features(pd.Series(np.asarray(mlat, float)), pd.Series(np.asarray(mlt, float)))
+    out = pd.concat([pos, out], axis=1)
+    s = np.full(len(out), sat) if np.isscalar(sat) else np.asarray(sat).astype(int)
+    out[SAT_FEATURE] = pd.Categorical(s, categories=[16, 17, 18])
+    return out[FLUX_FEATURES]
+
+
 # --------------------------------------------------------------------------------------
 # Hourly features and targets for Kp / Dst forecasting
 # --------------------------------------------------------------------------------------

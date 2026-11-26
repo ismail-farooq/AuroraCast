@@ -74,15 +74,21 @@ def leg_boundary(
 
 def pass_boundaries(
     df: pd.DataFrame,
-    flux_col: str = "eflux_mw_m2",
-    threshold: float = BOUNDARY_THRESHOLD,
+    flux_col: str | list[str] = "eflux_mw_m2",
+    threshold: float | list[float] = BOUNDARY_THRESHOLD,
     min_run: int = BOUNDARY_MIN_RUN,
     min_bins: int = 20,
 ) -> pd.DataFrame:
     """Boundaries for every leg of every pass in `df` (columns pass_key, sat, time, mlat, mlt
-    and `flux_col`). A pass is split at its highest |MLat| into two legs. Legs with fewer than
-    `min_bins` bins are skipped. Returns pass_key, leg, sat, time and mlt at the boundary,
-    hemi, boundary_mlat, censored, leg_min_mlat."""
+    and the flux column(s)). A pass is split at its highest |MLat| into two legs. Legs with
+    fewer than `min_bins` bins are skipped. With one flux column and one threshold, returns
+    pass_key, leg, sat, time and mlt at the boundary, hemi, boundary_mlat, censored,
+    leg_min_mlat. With several columns or thresholds, returns one row per (leg, source,
+    threshold) with the extra columns `source` and `threshold` (time/mlt taken at each
+    source's own boundary, or at the leg's lowest bin if there is none)."""
+    cols = [flux_col] if isinstance(flux_col, str) else list(flux_col)
+    ths = [threshold] if np.isscalar(threshold) else list(threshold)
+    long = len(cols) > 1 or len(ths) > 1
     rows = []
     d = df[df.pass_key >= 0].sort_values(["pass_key", "time"])
     for key, g in d.groupby("pass_key", sort=False):
@@ -93,10 +99,18 @@ def pass_boundaries(
             if len(gl) < min_bins:
                 continue
             lat = gl.mlat.abs().to_numpy()
-            b, cens = leg_boundary(lat, gl[flux_col].to_numpy(), threshold, min_run)
-            j = int(np.nanargmin(np.abs(lat - b))) if np.isfinite(b) else int(np.argmin(lat))
-            rows.append((key, leg, gl.sat.iloc[0], gl.time.iloc[j], float(gl.mlt.iloc[j]),
-                         "N" if gl.mlat.iloc[0] >= 0 else "S", b, cens, float(lat.min())))  # fmt: skip
-    cols = ["pass_key", "leg", "sat", "time", "mlt", "hemi", "boundary_mlat", "censored",
-            "leg_min_mlat"]  # fmt: skip
-    return pd.DataFrame(rows, columns=cols)
+            hemi = "N" if gl.mlat.iloc[0] >= 0 else "S"
+            for c in cols:
+                f = gl[c].to_numpy()
+                for th in ths:
+                    b, cens = leg_boundary(lat, f, th, min_run)
+                    j = (
+                        int(np.nanargmin(np.abs(lat - b)))
+                        if np.isfinite(b)
+                        else int(np.argmin(lat))
+                    )
+                    rows.append((key, leg, gl.sat.iloc[0], gl.time.iloc[j], float(gl.mlt.iloc[j]), hemi,
+                                 b, cens, float(lat.min()), c, th))  # fmt: skip
+    out = pd.DataFrame(rows, columns=["pass_key", "leg", "sat", "time", "mlt", "hemi", "boundary_mlat",
+                                      "censored", "leg_min_mlat", "source", "threshold"])  # fmt: skip
+    return out if long else out.drop(columns=["source", "threshold"])
