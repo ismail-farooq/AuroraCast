@@ -18,6 +18,8 @@ Every feature at time t uses data at or before t only:
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 import numpy as np
 import pandas as pd
 
@@ -299,6 +301,64 @@ FLUX_FEATURES = [
     *CME_FEATURES,
     *TIME_FEATURES,
 ]
+
+
+CME_START = pd.Timestamp("2010-01-01", tz="UTC")  # DONKI coverage starts here
+
+
+@dataclass
+class FeatureInputs:
+    """Inputs shared by training and serving feature builders.
+
+    omni1: 1-min solar wind indexed by time (SW_COLS); kp3: 3-h Kp at interval start; dst:
+    hourly Dst at hour start; f107: daily F10.7 at day start; cme: parsed DONKI CMEs.
+    """
+
+    omni1: pd.DataFrame
+    kp3: pd.Series
+    dst: pd.Series
+    f107: pd.Series
+    cme: pd.DataFrame
+    cme_start: pd.Timestamp = CME_START
+
+
+def index_features(inp: FeatureInputs, at: pd.DatetimeIndex | pd.Series) -> pd.DataFrame:
+    """Kp, Dst, F10.7, CME and time features at times `at` (CMEs evaluated at the hour start;
+    NaN before DONKI coverage)."""
+    at = pd.DatetimeIndex(at)
+    hr = at.floor("1h")
+    uh = hr.unique()
+    cme = cme_features(inp.cme, uh).set_index(uh).reindex(hr).reset_index(drop=True)
+    cme.loc[np.asarray(at < inp.cme_start), CME_FEATURES] = np.nan
+    return pd.concat(
+        [kp_features(inp.kp3, at), dst_features(inp.dst, at), f107_features(inp.f107, at), cme,
+         time_features(at)],
+        axis=1,
+    )  # fmt: skip
+
+
+def time_level_flux_features(inp: FeatureInputs, at: pd.DatetimeIndex) -> pd.DataFrame:
+    """The flux features that depend on time only (solar wind + indices), one row per time."""
+    at = pd.DatetimeIndex(at)
+    sw = solar_wind_features(inp.omni1, at)
+    return pd.concat([sw.reset_index(drop=True), index_features(inp, at)], axis=1)
+
+
+def grid_flux_features(
+    tl: pd.DataFrame, mlat: np.ndarray, mlt: np.ndarray, sat: int = 17
+) -> pd.DataFrame:
+    """Cross time-level features `tl` (one row per time) with grid points (signed AACGM
+    `mlat`, `mlt`, same length): rows ordered time-major. Returns FLUX_FEATURES with `sat`
+    categorical over (16, 17, 18)."""
+    nt, ng = len(tl), len(mlat)
+    pos = position_features(pd.Series(np.asarray(mlat, float)), pd.Series(np.asarray(mlt, float)))
+    out = pd.concat(
+        [pos.iloc[np.tile(np.arange(ng), nt)].reset_index(drop=True),
+         tl.iloc[np.repeat(np.arange(nt), ng)].reset_index(drop=True)],
+        axis=1,
+    )  # fmt: skip
+    out[SAT_FEATURE] = pd.Categorical(np.full(len(out), sat), categories=[16, 17, 18])
+    return out[FLUX_FEATURES]
 
 
 # --------------------------------------------------------------------------------------

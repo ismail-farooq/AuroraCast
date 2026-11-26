@@ -61,19 +61,9 @@ def wq(x, w, q):
 # ## 1. Shared inputs: solar wind, Kp, Dst, F10.7, CMEs
 
 # %%
-omni1 = pd.read_parquet(PROC / "omni_1min_clean.parquet", columns=["time", *F.SW_COLS])
-omni1 = omni1.set_index("time").sort_index()
+INP = io.load_feature_inputs(PROC, RAW)
+omni1, KP3, DST, F107, CME = INP.omni1, INP.kp3, INP.dst, INP.f107, INP.cme
 oh = pd.read_parquet(PROC / "omni_hourly_clean.parquet")
-gfz = io.parse_gfz_kp(RAW / "indices" / "gfz_kp_since_1932.txt")
-KP3 = gfz.set_index("time")["kp"].where(lambda k: k >= 0).dropna()
-DST = oh.set_index("time")["dst_nt"]
-f107 = oh.set_index("time")["f107_sfu"].dropna()
-F107 = f107.groupby(f107.index.floor("1D")).first()
-recs = []
-for p in sorted((RAW / "cme" / "donki").glob("donki_cme_*.json")):
-    recs += json.loads(p.read_text(encoding="utf-8") or "[]")
-CME = io.parse_donki_cme(recs).drop_duplicates("activity_id")
-CME_START = pd.Timestamp("2010-01-01", tz="UTC")
 note(f"- Inputs: OMNI 1-min {omni1.index.min():%Y-%m-%d} to {omni1.index.max():%Y-%m-%d}; GFZ Kp to "
      f"{KP3.index.max():%Y-%m-%d %H:%M}; Dst to {DST.dropna().index.max():%Y-%m-%d %H:%M}; F10.7 to "
      f"{F107.index.max():%Y-%m-%d}; DONKI CMEs {len(CME):,} ({F.earth_directed(CME).sum():,} Earth-directed by "
@@ -81,17 +71,8 @@ note(f"- Inputs: OMNI 1-min {omni1.index.min():%Y-%m-%d} to {omni1.index.max():%
 
 
 def index_features(at: pd.DatetimeIndex) -> pd.DataFrame:
-    """Kp, Dst, F10.7, CME and time features at times `at` (CMEs evaluated at the hour start)."""
-    at = pd.DatetimeIndex(at)
-    hr = at.floor("1h")
-    uh = hr.unique()
-    cme = F.cme_features(CME, uh).set_index(uh).reindex(hr).reset_index(drop=True)
-    cme.loc[np.asarray(at < CME_START), F.CME_FEATURES] = np.nan  # no DONKI before 2010
-    return pd.concat(
-        [F.kp_features(KP3, at), F.dst_features(DST, at), F.f107_features(F107, at), cme,
-         F.time_features(at)],
-        axis=1,
-    )  # fmt: skip
+    """Kp, Dst, F10.7, CME and time features at times `at` (`features.index_features`)."""
+    return F.index_features(INP, at)
 
 
 # %% [markdown]

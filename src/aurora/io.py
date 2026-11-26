@@ -1416,3 +1416,25 @@ def main(argv: list[str] | None = None) -> None:
 
 if __name__ == "__main__":
     main()
+
+
+def load_feature_inputs(proc: Path | None = None, raw: Path | None = None):
+    """Load the shared feature inputs (OMNI 1-min, GFZ Kp, Dst, daily F10.7, DONKI CMEs) from
+    the processed tables of notebook 02 and the raw index/CME files."""
+    from aurora import features as F
+
+    proc = proc or ROOT / "data" / "processed"
+    raw = raw or RAW
+    omni1 = pd.read_parquet(proc / "omni_1min_clean.parquet", columns=["time", *F.SW_COLS])
+    omni1 = omni1.set_index("time").sort_index()
+    oh = pd.read_parquet(proc / "omni_hourly_clean.parquet", columns=["time", "dst_nt", "f107_sfu"])
+    gfz = parse_gfz_kp(raw / "indices" / "gfz_kp_since_1932.txt")
+    kp3 = gfz.set_index("time")["kp"].where(lambda k: k >= 0).dropna()
+    dst = oh.set_index("time")["dst_nt"]
+    f107 = oh.set_index("time")["f107_sfu"].dropna()
+    f107 = f107.groupby(f107.index.floor("1D")).first()
+    recs: list = []
+    for p in sorted((raw / "cme" / "donki").glob("donki_cme_*.json")):
+        recs += json.loads(p.read_text(encoding="utf-8") or "[]")
+    cme = parse_donki_cme(recs).drop_duplicates("activity_id")
+    return F.FeatureInputs(omni1=omni1, kp3=kp3, dst=dst, f107=f107, cme=cme)
