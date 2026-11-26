@@ -126,7 +126,14 @@ st
 fig, ax = plt.subplots(1, 3, figsize=(16, 4.2))
 for s in ["quiet", "active", "G1", "G2", "G3", "G4", "G5"]:
     g = dm[dm.stratum == s]
-    ax[0].hist(g.log_eflux, bins=80, range=(-3, 2.5), weights=g.weight / g.weight.sum(), histtype="step", label=s)
+    ax[0].hist(
+        g.log_eflux,
+        bins=80,
+        range=(-3, 2.5),
+        weights=g.weight / g.weight.sum(),
+        histtype="step",
+        label=s,
+    )
 ax[0].set_yscale("log")
 ax[0].set_xlabel("log10 energy flux (mW m$^{-2}$)")
 ax[0].legend(fontsize=8)
@@ -136,7 +143,11 @@ ax[1].hist(e.log_eavg, bins=80, weights=e.weight)
 ax[1].set_xlabel("log10 mean energy (keV)")
 ax[1].set_title("Mean energy (weighted)")
 grid = dm.assign(mb=dm.mlat.abs().round(0), tb=dm.mlt.round(0) % 24)
-pv = grid.groupby(["mb", "tb"]).apply(lambda g: np.average(g.aurora, weights=g.weight), include_groups=False).unstack()
+pv = (
+    grid.groupby(["mb", "tb"])
+    .apply(lambda g: np.average(g.aurora, weights=g.weight), include_groups=False)
+    .unstack()
+)
 im = ax[2].pcolormesh(pv.columns, pv.index, pv.values, shading="auto", cmap="magma")
 ax[2].set_xlabel("MLT (h)")
 ax[2].set_ylabel("|AACGM MLat|")
@@ -154,28 +165,51 @@ fig.savefig(FIG / "03_flux_eda.png", dpi=120)
 # %%
 FDIR = PROC / "features_flux"
 FDIR.mkdir(exist_ok=True)
+for _p in FDIR.glob("year=*.parquet"):
+    _p.unlink()
 keep = ["time", "sat", "pass_key", "stratum", "cut_regime", "storm_only_cell", "weight", "weight_stratum",
         "log_eflux", "log_eavg", "eavg_sat_frac", "aurora", "glon", "mlat", "mlt"]  # fmt: skip
+# Thinning: one 10-s bin per minute (the bin starting at :00). Neighbouring 10-s bins along a
+# pass are strongly correlated (the satellite moves ~0.6 deg in 10 s), so this keeps every pass
+# and every cell while cutting rows 6x (24.6M -> ~4M bins) to fit 16 GB RAM and a training
+# budget of hours. Systematic sampling within passes leaves weighted metrics unbiased.
+THIN_S = 60
+dmt = dm[dm.time.dt.second == 0]
+note(f"- Thinning for the feature table: one bin per {THIN_S} s ({len(dmt):,} of {len(dm):,} in-domain bins, "
+     f"{dmt.pass_key.nunique():,} of {dm.pass_key.nunique():,} passes).")  # fmt: skip
 nrows = 0
-for y, g in dm.groupby(dm.time.dt.year):
+for y, g in dmt.groupby(dmt.time.dt.year):
     g = g.reset_index(drop=True)
-    sw = omni1.loc[pd.Timestamp(f"{y - 1}-12-31", tz="UTC") : pd.Timestamp(f"{y + 1}-01-01", tz="UTC")]
+    sw = omni1.loc[
+        pd.Timestamp(f"{y - 1}-12-31", tz="UTC") : pd.Timestamp(f"{y + 1}-01-01", tz="UTC")
+    ]
     feats = pd.concat(
-        [F.position_features(g.mlat, g.mlt), F.solar_wind_features(sw, g.time), index_features(g.time)], axis=1
+        [
+            F.position_features(g.mlat, g.mlt),
+            F.solar_wind_features(sw, g.time),
+            index_features(g.time),
+        ],
+        axis=1,
     )
     out = pd.concat([g[keep], feats], axis=1)
     out["sat"] = out.sat.astype(int)
+    for c in out.select_dtypes("float64").columns:
+        out[c] = out[c].astype("float32")
     out.to_parquet(FDIR / f"year={y}.parquet", index=False)
     nrows += len(out)
     del sw, feats, out
-note(f"\n- Flux feature table: {nrows:,} rows x {len(F.FLUX_FEATURES)} features in `{FDIR.relative_to(ROOT)}`.")
+note(
+    f"\n- Flux feature table: {nrows:,} rows x {len(F.FLUX_FEATURES)} features in `{FDIR.relative_to(ROOT)}`."
+)
 
 # %%
 ff = pd.concat([pd.read_parquet(p) for p in sorted(FDIR.glob("year=*.parquet"))], ignore_index=True)
 miss = ff[F.FLUX_FEATURES].isna().mean().sort_values(ascending=False)
 note("\n**Missing fraction per flux feature (top 12, raw):**\n")
 note(miss.head(12).round(4).to_frame("missing").to_markdown())
-note(f"- Rows with complete 60-min solar wind (sw_valid_frac_60 >= 0.5): {(ff.sw_valid_frac_60 >= 0.5).mean():.1%}.")
+note(
+    f"- Rows with complete 60-min solar wind (sw_valid_frac_60 >= 0.5): {(ff.sw_valid_frac_60 >= 0.5).mean():.1%}."
+)
 # weighted correlations with log flux in the auroral zone (60-75 deg), rank-based
 az = ff[(ff.abs_mlat >= 60) & (ff.abs_mlat <= 75)].sample(min(500_000, len(ff)), random_state=0)
 num = [c for c in F.FLUX_FEATURES if c not in ("sat",)]
@@ -191,8 +225,12 @@ def wcorr(a, b, w):
     )
 
 
-corr = pd.Series({c: wcorr(rk[c], rk.log_eflux, az.weight) for c in num}).sort_values(key=np.abs, ascending=False)
-note("\n**Weighted Spearman correlation with log10 flux, 60-75 deg |MLat| (500k-bin sample), top 15:**\n")
+corr = pd.Series({c: wcorr(rk[c], rk.log_eflux, az.weight) for c in num}).sort_values(
+    key=np.abs, ascending=False
+)
+note(
+    "\n**Weighted Spearman correlation with log10 flux, 60-75 deg |MLat| (500k-bin sample), top 15:**\n"
+)
 note(corr.head(15).round(3).to_frame("rho").to_markdown())
 corr.head(15)
 
@@ -271,15 +309,23 @@ for name in ("flux_A", "flux_B"):
         rows.append((name, part, len(g), g.pass_key.nunique(), g.weight.sum(),
                      np.average(g.aurora, weights=g.weight) if len(g) else np.nan,
                      ", ".join(f"F{s} {n:,}" for s, n in g.sat.value_counts().sort_index().items())))  # fmt: skip
-sp = pd.DataFrame(rows, columns=["split", "part", "bins", "passes", "sum_weight", "aurora_frac_w", "by_satellite"])
+sp = pd.DataFrame(
+    rows, columns=["split", "part", "bins", "passes", "sum_weight", "aurora_frac_w", "by_satellite"]
+)
 note("\n**Flux split sizes:**\n")
 note(sp.round(4).to_markdown(index=False))
 kd_rows = []
 for part in ("fit", "cal", "test"):
     g = KD[in_iv(KD.time, splits["kpdst"][part])]
-    kd_rows.append((part, len(g), g.time.min(), g.time.max(), (g.kp_max_d1 >= cleaning.G_SCALE_KP[1]).mean()))
+    kd_rows.append(
+        (part, len(g), g.time.min(), g.time.max(), (g.kp_max_d1 >= cleaning.G_SCALE_KP[1]).mean())
+    )
 note("\n**Kp/Dst split sizes:**\n")
-note(pd.DataFrame(kd_rows, columns=["part", "hours", "first", "last", "frac_kp_max_d1>=5-"]).to_markdown(index=False))
+note(
+    pd.DataFrame(
+        kd_rows, columns=["part", "hours", "first", "last", "frac_kp_max_d1>=5-"]
+    ).to_markdown(index=False)
+)
 sp
 
 # %%

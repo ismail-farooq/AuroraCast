@@ -247,15 +247,55 @@ class CQR:
         lo, hi = self.lo_model.predict(X), self.hi_model.predict(X)
         return np.minimum(lo, hi), np.maximum(lo, hi)
 
-    def calibrate(self, X, y, w=None) -> CQR:
+    q_groups: dict | None = None
+    group_info: pd.DataFrame | None = None
+
+    def calibrate(self, X, y, w=None, groups=None, n_groups: int = 0, min_n: int = 500) -> CQR:
+        """Pooled q, and with `groups` (integer levels 0..n_groups-1, e.g. `kp_level`) one q per
+        level (Mondrian / group-conditional conformal). A level with fewer than `min_n`
+        calibration rows is pooled with the adjacent lower levels (then higher ones) until it
+        has `min_n`; `group_info` lists the levels used for each q."""
         lo, hi = self.raw(X)
         y = np.asarray(y, dtype=float)
-        self.q = conformal_quantile(np.maximum(lo - y, y - hi), w, self.alpha)
+        s = np.maximum(lo - y, y - hi)
+        w = _w(w, len(s))
+        self.q = conformal_quantile(s, w, self.alpha)
+        if groups is None:
+            return self
+        g = np.asarray(groups)
+        cnt = np.array([(g == k).sum() for k in range(n_groups)])
+        self.q_groups, rows = {}, []
+        for k in range(n_groups):
+            use = [k]
+            order = list(range(k - 1, -1, -1)) + list(range(k + 1, n_groups))
+            while cnt[use].sum() < min_n and order:
+                use.append(order.pop(0))
+            m = np.isin(g, use)
+            qk = conformal_quantile(s[m], w[m], self.alpha) if m.any() else self.q
+            self.q_groups[k] = qk
+            rows.append({"level": k, "n_cal": int(cnt[k]), "levels_used": sorted(use), "q": qk})
+        self.group_info = pd.DataFrame(rows)
         return self
 
-    def predict(self, X) -> tuple[np.ndarray, np.ndarray]:
+    def predict(self, X, groups=None) -> tuple[np.ndarray, np.ndarray]:
+        """Interval [lo - q, hi + q]; per-level q when `groups` is given and levels are fitted."""
         lo, hi = self.raw(X)
-        return lo - self.q, hi + self.q
+        if groups is None or not self.q_groups:
+            return lo - self.q, hi + self.q
+        q = np.array([self.q_groups.get(int(k), self.q) for k in np.asarray(groups)])
+        return lo - q, hi + q
+
+
+# Activity levels from the last completed 3-h Kp (available at serving time). Edges in Kp
+# units: 0-2+, 3- to 3+, 4- to 4+, G1 (5-..5+), G2 (6-..6+), G3+ (>= 7-).
+KP_LEVEL_EDGES = (8 / 3, 11 / 3, 14 / 3, 17 / 3, 20 / 3)
+KP_LEVEL_NAMES = ("Kp 0-2+", "Kp 3-3+", "Kp 4-4+", "G1", "G2", "G3+")
+
+
+def kp_level(kp) -> np.ndarray:
+    """Integer activity level 0..5 of Kp values (`KP_LEVEL_NAMES`); NaN Kp -> level 0."""
+    k = np.nan_to_num(np.asarray(kp, dtype=float), nan=0.0)
+    return np.searchsorted(np.array(KP_LEVEL_EDGES) - 1e-6, k, side="right")
 
 
 def conformal_quantile(scores, w=None, alpha: float = 0.1) -> float:
@@ -307,6 +347,18 @@ def quiet_band_check(
     fo = float(np.average(10.0 ** np.asarray(obs_log) >= QUIET_HIGH, weights=w))
     fp = float(np.average(10.0 ** np.asarray(pred_log) >= QUIET_HIGH, weights=w))
     res["obs_frac_ge1"], res["pred_frac_ge1"] = fo, fp
+    # the same statistics without the 0.05 floor (reported only; pass_1 uses the floor)
+    o_raw, p_raw = (
+        10.0 ** np.asarray(obs_log, dtype=float),
+        10.0 ** np.asarray(pred_log, dtype=float),
+    )
+    for name, q in (("median", 0.5), ("p90", 0.9)):
+        qo, qp = weighted_quantile(o_raw, w, q), weighted_quantile(p_raw, w, q)
+        res[f"obs_{name}_raw"], res[f"pred_{name}_raw"] = qo, qp
+        res[f"ratio_{name}_raw"] = qp / qo
+    res["within_2x_unfloored"] = bool(
+        all(0.5 <= res[f"ratio_{k}_raw"] <= 2.0 for k in ("median", "p90"))
+    )
     med = (
         (10.0**storm_only_pred_log)
         .groupby(level=list(range(storm_only_pred_log.index.nlevels)))

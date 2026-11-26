@@ -294,6 +294,10 @@ def in_domain(
 # --------------------------------------------------------------------------------------
 DOMAIN_MIN_ABS_AACGM = 45.0
 STORM_ONLY_R = 0.25  # cells where the old cut kept < 25% of samples: madrigal40 rows dropped
+# Highest |AACGM| the old |Madrigal mlat| >= 40 cut can reach (max per-sector threshold in
+# notebook 02 is 61.9 deg). Above it nothing was removed, so r = 1 by construction, however
+# sparse the G2+ sample of the cell. Deviation approved by the user 2026-11-26 (CLAUDE.md).
+OLD_CUT_MAX_REACH = 62.0
 CELL_KEYS = ["hemi", "mlat_bin", "mlt_bin", "sat"]
 
 
@@ -309,13 +313,17 @@ def cell_index(mlat: pd.Series, mlt: pd.Series) -> pd.DataFrame:
     )
 
 
-def retention_map(uncut: pd.DataFrame, min_n: int = 50) -> pd.DataFrame:
+def retention_map(
+    uncut: pd.DataFrame, min_n: int = 50, max_reach: float | None = OLD_CUT_MAX_REACH
+) -> pd.DataFrame:
     """Fraction r of samples the |Madrigal mlat| >= 40 cut keeps, per cell and satellite.
 
     `uncut` holds 10-s bins from the G2+ re-download (cut only on |AACGM| >= 45) with columns
     mlat (AACGM), mlt, sat, mad40_frac (from `aggregate_ssj`). r is the mean of mad40_frac.
     Cells with fewer than `min_n` bins for a satellite use the all-satellite value of the cell
-    (`pooled` = True); cells still below `min_n` get r = NaN. Returns CELL_KEYS, n, r, pooled.
+    (`pooled` = True); cells still below `min_n` get r = NaN. Cells at or above
+    `max_reach` |AACGM| get r = 1 (the old cut cannot remove anything there; `above_reach`).
+    Returns CELL_KEYS, n, r, pooled, above_reach.
     """
     c = cell_index(uncut["mlat"], uncut["mlt"]).assign(
         sat=uncut["sat"].to_numpy(), k=uncut["mad40_frac"].to_numpy(dtype=float)
@@ -333,24 +341,37 @@ def retention_map(uncut: pd.DataFrame, min_n: int = 50) -> pd.DataFrame:
     extra = extra[extra._merge == "left_only"].drop(columns="_merge")
     extra = extra.assign(n=0, r=extra.r_pool.where(extra.n_pool >= min_n), pooled=True)
     out = pd.concat([per, extra[per.columns]], ignore_index=True)
-    return out[[*CELL_KEYS, "n", "r", "pooled"]].sort_values(CELL_KEYS).reset_index(drop=True)
+    out["above_reach"] = (
+        out.mlat_bin >= max_reach if max_reach is not None else np.zeros(len(out), bool)
+    )
+    out["r"] = out.r.where(~out.above_reach, 1.0)
+    cols = [*CELL_KEYS, "n", "r", "pooled", "above_reach"]
+    return out[cols].sort_values(CELL_KEYS).reset_index(drop=True)
 
 
 def regime_weights(
-    df: pd.DataFrame, rmap: pd.DataFrame, storm_only_r: float = STORM_ONLY_R
+    df: pd.DataFrame,
+    rmap: pd.DataFrame,
+    storm_only_r: float = STORM_ONLY_R,
+    max_reach: float | None = OLD_CUT_MAX_REACH,
 ) -> pd.DataFrame:
     """Domain, retention and final weight for DMSP 10-s rows under the two cut regimes.
 
     `df` needs mlat (AACGM), mlt, sat, cut_regime (`aacgm45` / `madrigal40`) and
     weight_stratum. Adds r, storm_only_cell, in_domain and weight:
-    - in_domain: |AACGM| >= 45, and for madrigal40 rows a cell with defined r >= storm_only_r;
+    - r = 1 at |AACGM| >= max_reach (also for cells absent from `rmap`);
+    - storm_only_cell: below max_reach with r < storm_only_r or undefined;
+    - in_domain: |AACGM| >= 45, and for madrigal40 rows not a storm-only cell;
     - weight = weight_stratum x (1 / r for madrigal40 rows, 1 for aacgm45 rows); NaN outside
       the domain.
     """
     out = df.copy()
     cells = cell_index(out["mlat"], out["mlt"]).assign(sat=out["sat"].to_numpy())
     r = cells.merge(rmap[[*CELL_KEYS, "r"]], on=CELL_KEYS, how="left")["r"].to_numpy()
-    above = np.abs(out["mlat"].to_numpy(dtype=float)) >= DOMAIN_MIN_ABS_AACGM
+    absm = np.abs(out["mlat"].to_numpy(dtype=float))
+    above = absm >= DOMAIN_MIN_ABS_AACGM
+    if max_reach is not None:
+        r = np.where(absm >= max_reach, 1.0, r)
     out["r"] = r
     out["storm_only_cell"] = above & ~(r >= storm_only_r)  # NaN r counts as storm-only
     m40 = (out["cut_regime"] == "madrigal40").to_numpy()

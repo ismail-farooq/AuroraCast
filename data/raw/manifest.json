@@ -4,13 +4,26 @@
   "name": "dmsp_madrigal",
   "url": "https://cedar.openmadrigal.org",
   "path": "data/raw/dmsp/madrigal/coverage.csv",
-  "bytes": 259,
-  "sha256": "59d67e3d6f1d81cc2a6e6de957030c893365bd98da21f3c94186e4e236fb7f5d",
-  "rows": 7,
-  "start": "2012-03-15",
-  "end": "2024-05-10",
-  "retrieved_utc": "2026-11-25T00:15:49Z",
-  "notes": "SSJ flux/energy reduced to |mlat|>=40.0; sats [16, 17, 18]; 0.02 GB parquet; storm-stratified days (see sample_days.csv)"
+  "bytes": 200830,
+  "sha256": "84ec30c3207a44bdb680cceef49cf90f65ca26a948e4efed573d4ef3f9cadb99",
+  "rows": 5231,
+  "start": "2010-01-01",
+  "end": "2024-12-31",
+  "retrieved_utc": "2026-11-26T03:10:53Z",
+  "notes": "SSJ flux/energy reduced to |Madrigal mlat|>=40.0; sats [16, 17, 18]; 13.80 GB parquet; days from download_plan.csv"
+ },
+ {
+  "source": "Madrigal CEDAR",
+  "name": "dmsp_madrigal_g2_aacgm45",
+  "url": "https://cedar.openmadrigal.org",
+  "path": "data/raw/dmsp/madrigal_g2_aacgm45/coverage.csv",
+  "bytes": 18377,
+  "sha256": "5b3251735c57824231255e4185556680ba0b9effee95c49718dd45d781b799a6",
+  "rows": 529,
+  "start": "2010-04-05",
+  "end": "2024-11-10",
+  "retrieved_utc": "2026-11-26T04:59:11Z",
+  "notes": "SSJ flux/energy reduced to |AACGM|>=45.0 (local); sats [16, 17, 18]; 1.37 GB parquet; days from download_plan.csv"
  },
  {
   "source": "NASA DONKI",

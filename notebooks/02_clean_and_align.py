@@ -197,6 +197,14 @@ note(f"- Stratum weights: {w.groupby('stratum').weight.first().round(3).to_dict(
 g2b = dmsp[(dmsp.cut_regime == "aacgm45") & (dmsp.mlat.abs() >= cleaning.DOMAIN_MIN_ABS_AACGM)]
 RMAP = cleaning.retention_map(g2b)
 RMAP.to_parquet(PROC / "dmsp_retention_map.parquet", index=False)
+_old = cleaning.retention_map(g2b, max_reach=None)
+_freed = _old[(_old.mlat_bin >= cleaning.OLD_CUT_MAX_REACH) & ~(_old.r >= cleaning.STORM_ONLY_R)]
+note(f"- Deviation 2026-11-26 (user-approved): r = 1 at |AACGM| >= {cleaning.OLD_CUT_MAX_REACH:.0f} "
+     f"(the old cut cannot reach above the max sector threshold, "
+     f"{THRESH.threshold.max():.1f} deg). Cell-satellite entries no longer storm-only: "
+     f"{len(_freed):,} ({_freed.drop_duplicates(['hemi', 'mlat_bin', 'mlt_bin']).shape[0]} cells), all with "
+     f"<= {int(_freed.n.max()) if len(_freed) else 0} G2+ bins per satellite.")  # fmt: skip
+SUMMARY["deviation_freed_cell_entries"] = int(len(_freed))
 dmsp = cleaning.regime_weights(dmsp, RMAP)
 m40 = dmsp[(dmsp.cut_regime == "madrigal40") & (dmsp.mlat.abs() >= cleaning.DOMAIN_MIN_ABS_AACGM)]
 inv = 1 / m40.loc[m40.in_domain, "r"]
