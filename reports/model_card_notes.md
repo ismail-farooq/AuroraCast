@@ -32,3 +32,12 @@ this file. Numbers come from `reports/gate2_04.md` and its supplements unless st
   (kept minus removed), all near 0.003 mW m^-2. Accepted as immaterial at gate 2.
 - **Aurora colour** is a physics-derived estimate from predicted flux and mean energy. There
   is no ground truth.
+
+## Baselines
+
+- Primary: persistence (Kp/Dst) and Kp-binned climatology (flux).
+- Secondary: "OVATION Prime 2010 (Python port, 10% low on one IDL reference cell)". OvationPyme
+  passes 4 of its 5 IDL reference tests. Built from DMSP SSJ data from 1985 on, published in
+  2010, so no overlap with the 2019-12 to 2024-12 test period. Its coupling input is one
+  4-hour exponentially weighted Newell value per hour; ours is several equal-weight windows of
+  30 min to 6 h plus other drivers (see notebook 07). Baseline only, never a training label.

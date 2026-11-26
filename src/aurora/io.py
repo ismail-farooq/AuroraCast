@@ -51,6 +51,7 @@ URL_GOESR = "https://data.ngdc.noaa.gov/platforms/solar-space-observing-satellit
 URL_SPDF_SSJ = SPDF + "/dmsp/dmspf{sat}/ssj/precipitating-electrons-ions/{year}/"
 URL_MADRIGAL = "https://cedar.openmadrigal.org"
 SWPC = "https://services.swpc.noaa.gov"
+URL_OVATION_LATEST = f"{SWPC}/json/ovation_aurora_latest.json"  # BASELINE ONLY, never a label
 URL_RTSW = {
     "mag": f"{SWPC}/json/rtsw/rtsw_mag_1m.json",
     "wind": f"{SWPC}/json/rtsw/rtsw_wind_1m.json",
@@ -1193,6 +1194,20 @@ def snapshot_rtsw(outdir: Path) -> list[Path]:
     return paths
 
 
+def snapshot_ovation(outdir: Path) -> Path:
+    """Save the current SWPC OVATION aurora grid as gzipped JSON, named by its Observation
+    Time (baseline only; used to compare against DMSP boundaries once data for those days
+    exist). Format verified 2026-11-24: coordinates = [[lon, lat, aurora], ...]."""
+    r = session().get(URL_OVATION_LATEST, timeout=120)
+    r.raise_for_status()
+    obs = pd.Timestamp(r.json()["Observation Time"]).strftime("%Y%m%dT%H%MZ")
+    dest = outdir / f"ovation_{obs}.json.gz"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with gzip.open(dest, "wb") as f:
+        f.write(r.content)
+    return dest
+
+
 # --------------------------------------------------------------------------------------
 # Download orchestration
 # --------------------------------------------------------------------------------------
@@ -1388,10 +1403,14 @@ def main(argv: list[str] | None = None) -> None:
     d.add_argument("--skip-strata", nargs="*", choices=STRATA, default=[],
                    help="DMSP sample: leave these strata out of this run (resumable later)")  # fmt: skip
     sub.add_parser("snapshot-rtsw")
+    sub.add_parser("snapshot-ovation")
     args = ap.parse_args(argv)
     if args.cmd == "snapshot-rtsw":
         for p in snapshot_rtsw(RAW / "live" / "rtsw"):
             print(p)
+        return
+    if args.cmd == "snapshot-ovation":
+        print(snapshot_ovation(RAW / "live" / "ovation"))
         return
     if args.workers:
         global DMSP_WORKERS
