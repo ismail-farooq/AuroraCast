@@ -97,7 +97,7 @@ for ea in (0.5, 1, 2, 5, 10, 20):
     em = c.emissions(ea, 1.0)
     dep = c.maxwellian_number_flux(ea, 1.0) @ c.deposition_kernel()
     ax[0].plot(dep / dep.max(), atm.alt_km, label=f"{ea} keV")
-    for k, (line, col) in enumerate((("427.8", "tab:blue"), ("557.7", "tab:green"), ("630.0", "tab:red"))):
+    for k, (line, _col) in enumerate((("427.8", "tab:blue"), ("557.7", "tab:green"), ("630.0", "tab:red"))):
         v = em.profiles[line]
         ax[k + 1].plot(v, atm.alt_km, label=f"{ea} keV")
 ax[0].set_title("energy deposition (normalised)")

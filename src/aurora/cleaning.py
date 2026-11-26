@@ -92,6 +92,7 @@ SSJ_EFLUX_TO_MW_M2 = np.pi * EV_TO_ERG
 SSJ_EAVG_CAP_KEV = 30.0  # top SSJ channel; mean energies at the cap are saturated
 SSJ_MAX_EFLUX_MW_M2 = 1000.0  # above this a 1-s sample is treated as instrument noise
 SSJ_MIN_EFLUX_FOR_EAVG = 0.01  # below this mean energy is undefined/noisy (mW m^-2)
+MADRIGAL_CUT_DEG = 40.0  # main download kept |Madrigal mlat| >= 40 (2026-11-24)
 
 
 def clean_ssj(df: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, int]]:
@@ -136,11 +137,17 @@ def aggregate_ssj(df: pd.DataFrame, seconds: int = 10) -> pd.DataFrame:
     """
     d = df.copy()
     d["tbin"] = d["time"].dt.floor(f"{seconds}s")
+    # fraction of 1-s samples the old |Madrigal mlat| >= 40 download cut would have kept
+    has_mad = "mlat_madrigal" in d
+    if has_mad:
+        d["_mad40"] = (d["mlat_madrigal"].abs() >= MADRIGAL_CUT_DEG).astype(float)
     for col, period in (("glon", 360.0), ("mlt", 24.0)):  # circular means via sin/cos
         a = d[col].to_numpy(dtype=float) * 2 * np.pi / period
         d[f"_{col}_s"], d[f"_{col}_c"] = np.sin(a), np.cos(a)
     g = d.groupby(["sat", "tbin"], sort=True)
+    extra = {"mad40_frac": ("_mad40", "mean")} if has_mad else {}
     out = g.agg(
+        **extra,
         n=("eflux_mw_m2", "size"),
         gdlat=("gdlat", "mean"),
         gdalt=("gdalt", "mean"),
@@ -280,3 +287,123 @@ def in_domain(
     }
     thr = np.array([lut[(h, s)] for h, s in zip(hemi, sector, strict=True)])
     return np.abs(m) >= thr
+
+
+# --------------------------------------------------------------------------------------
+# Two cut regimes: retention map, weights, storm-only cells (user-approved 2026-11-25)
+# --------------------------------------------------------------------------------------
+DOMAIN_MIN_ABS_AACGM = 45.0
+STORM_ONLY_R = 0.25  # cells where the old cut kept < 25% of samples: madrigal40 rows dropped
+CELL_KEYS = ["hemi", "mlat_bin", "mlt_bin", "sat"]
+
+
+def cell_index(mlat: pd.Series, mlt: pd.Series) -> pd.DataFrame:
+    """Retention-map cell of each sample: hemi (N/S), 1-deg |AACGM| bin, 1-h MLT bin."""
+    m = np.asarray(mlat, dtype=float)
+    return pd.DataFrame(
+        {
+            "hemi": np.where(m >= 0, "N", "S"),
+            "mlat_bin": np.floor(np.abs(m)).astype(int),
+            "mlt_bin": (np.floor(np.asarray(mlt, dtype=float)) % 24).astype(int),
+        }
+    )
+
+
+def retention_map(uncut: pd.DataFrame, min_n: int = 50) -> pd.DataFrame:
+    """Fraction r of samples the |Madrigal mlat| >= 40 cut keeps, per cell and satellite.
+
+    `uncut` holds 10-s bins from the G2+ re-download (cut only on |AACGM| >= 45) with columns
+    mlat (AACGM), mlt, sat, mad40_frac (from `aggregate_ssj`). r is the mean of mad40_frac.
+    Cells with fewer than `min_n` bins for a satellite use the all-satellite value of the cell
+    (`pooled` = True); cells still below `min_n` get r = NaN. Returns CELL_KEYS, n, r, pooled.
+    """
+    c = cell_index(uncut["mlat"], uncut["mlt"]).assign(
+        sat=uncut["sat"].to_numpy(), k=uncut["mad40_frac"].to_numpy(dtype=float)
+    )
+    per = c.groupby(CELL_KEYS).k.agg(n="size", r="mean").reset_index()
+    pool = c.groupby(CELL_KEYS[:3]).k.agg(n_pool="size", r_pool="mean").reset_index()
+    per = per.merge(pool, on=CELL_KEYS[:3], how="left")
+    sparse = per.n < min_n
+    per["pooled"] = sparse
+    per["r"] = per.r.where(~sparse, per.r_pool.where(per.n_pool >= min_n))
+    # satellite/cell combinations never seen in G2+ files but present in the pooled table
+    sats = sorted(c.sat.unique())
+    extra = pool.merge(pd.DataFrame({"sat": sats}), how="cross")
+    extra = extra.merge(per[CELL_KEYS], on=CELL_KEYS, how="left", indicator=True)
+    extra = extra[extra._merge == "left_only"].drop(columns="_merge")
+    extra = extra.assign(n=0, r=extra.r_pool.where(extra.n_pool >= min_n), pooled=True)
+    out = pd.concat([per, extra[per.columns]], ignore_index=True)
+    return out[[*CELL_KEYS, "n", "r", "pooled"]].sort_values(CELL_KEYS).reset_index(drop=True)
+
+
+def regime_weights(
+    df: pd.DataFrame, rmap: pd.DataFrame, storm_only_r: float = STORM_ONLY_R
+) -> pd.DataFrame:
+    """Domain, retention and final weight for DMSP 10-s rows under the two cut regimes.
+
+    `df` needs mlat (AACGM), mlt, sat, cut_regime (`aacgm45` / `madrigal40`) and
+    weight_stratum. Adds r, storm_only_cell, in_domain and weight:
+    - in_domain: |AACGM| >= 45, and for madrigal40 rows a cell with defined r >= storm_only_r;
+    - weight = weight_stratum x (1 / r for madrigal40 rows, 1 for aacgm45 rows); NaN outside
+      the domain.
+    """
+    out = df.copy()
+    cells = cell_index(out["mlat"], out["mlt"]).assign(sat=out["sat"].to_numpy())
+    r = cells.merge(rmap[[*CELL_KEYS, "r"]], on=CELL_KEYS, how="left")["r"].to_numpy()
+    above = np.abs(out["mlat"].to_numpy(dtype=float)) >= DOMAIN_MIN_ABS_AACGM
+    out["r"] = r
+    out["storm_only_cell"] = above & ~(r >= storm_only_r)  # NaN r counts as storm-only
+    m40 = (out["cut_regime"] == "madrigal40").to_numpy()
+    out["in_domain"] = above & ~(m40 & out["storm_only_cell"].to_numpy())
+    inv_r = np.where(m40, 1.0 / np.where(r > 0, r, np.nan), 1.0)
+    out["weight"] = np.where(out["in_domain"], out["weight_stratum"].to_numpy() * inv_r, np.nan)
+    return out
+
+
+def location_cut_check(g2: pd.DataFrame, min_n: int = 30) -> pd.DataFrame:
+    """Is removal by the old cut ignorable within a cell? Uses G2+ 10-s bins (aacgm45 regime).
+
+    Per cell (CELL_KEYS without sat), compares log10 energy flux of bins the old cut keeps
+    (mad40_frac == 1) with bins it removes (mad40_frac == 0): weighted medians (weight_stratum),
+    their difference (dex), and a two-sample KS test. Cells with fewer than `min_n` bins on
+    either side are skipped.
+    """
+    from scipy.stats import ks_2samp
+
+    ci = cell_index(g2["mlat"], g2["mlt"])
+    d = g2.assign(
+        **{c: ci[c].to_numpy() for c in ci}, lf=np.log10(g2["eflux_mw_m2"].clip(lower=1e-4))
+    )
+    d = d[(d.mad40_frac == 1) | (d.mad40_frac == 0)]
+    rows = []
+    for key, g in d.groupby(CELL_KEYS[:3]):
+        k, x = g[g.mad40_frac == 1], g[g.mad40_frac == 0]
+        if len(k) < min_n or len(x) < min_n:
+            continue
+        mk = weighted_quantile(k.lf, k.weight_stratum, 0.5)
+        mx = weighted_quantile(x.lf, x.weight_stratum, 0.5)
+        ks = ks_2samp(k.lf, x.lf)
+        rows.append((*key, len(k), len(x), mk, mx, mk - mx, ks.statistic, ks.pvalue))
+    cols = [
+        *CELL_KEYS[:3],
+        "n_kept",
+        "n_removed",
+        "med_kept",
+        "med_removed",
+        "diff_dex",
+        "ks",
+        "ks_p",
+    ]
+    return pd.DataFrame(rows, columns=cols)
+
+
+def weighted_quantile(x: pd.Series | np.ndarray, w: pd.Series | np.ndarray, q: float) -> float:
+    """Quantile q of x with non-negative weights w (NaNs in x or w are ignored)."""
+    x, w = np.asarray(x, dtype=float), np.asarray(w, dtype=float)
+    ok = np.isfinite(x) & np.isfinite(w) & (w > 0)
+    if not ok.any():
+        return float("nan")
+    x, w = x[ok], w[ok]
+    o = np.argsort(x)
+    cw = np.cumsum(w[o])
+    return float(x[o][np.searchsorted(cw, q * cw[-1], side="left").clip(0, len(x) - 1)])

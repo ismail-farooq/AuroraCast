@@ -25,8 +25,9 @@
 #
 # Rules (CLAUDE.md): fills become NaN at load; only solar-wind **inputs** are gap-filled (with
 # `was_filled`); targets are never filled; DMSP rows carry `weight`; only variables available
-# from the live feed are kept as model inputs. This notebook reads only files on disk, so it
-# runs while the DMSP download is still going and covers the days downloaded so far.
+# from the live feed are kept as model inputs. DMSP rows come from two cut regimes (CLAUDE.md,
+# 2026-11-25): `aacgm45` (G2+ sat-days, re-downloaded with a local |AACGM| >= 45 cut) and
+# `madrigal40` (G1 / active / quiet sat-days, downloaded with |Madrigal mlat| >= 40).
 
 # %%
 from __future__ import annotations
@@ -60,35 +61,60 @@ def note(md: str) -> None:
 # Each reduced Madrigal sat-day goes through `cleaning.clean_ssj` (units and removal rules),
 # then `coords.geo_to_aacgm` (AACGM-v2 at the satellite position; AACGM latitude is constant
 # along a field line, so it labels the field line the aurora sits on), then
-# `cleaning.aggregate_ssj` (10-s bins, about 75 km along track). Results are cached per
-# sat-day in `data/processed/dmsp_10s/`, so reruns only process new downloads.
+# `cleaning.aggregate_ssj` (10-s bins, about 75 km along track; each bin also records
+# `mad40_frac`, the fraction of its 1-s samples with |Madrigal mlat| >= 40). Results are cached
+# per sat-day in `data/processed/dmsp_10s/` (main download) and `dmsp_10s_g2/` (G2+
+# re-download), so reruns only process new files.
+#
+# Regime per sat-day: G2+ sat-days use the re-downloaded file (`aacgm45`) when it exists;
+# everything else uses the main download (`madrigal40`).
 
 # %%
 mad = RAW / "dmsp" / "madrigal"
-cache = PROC / "dmsp_10s"
-cache.mkdir(exist_ok=True)
-files = sorted(mad.glob("*/dms_*e.parquet"))
-counts_all, mlat_pairs = [], []
-for f in files:
+g2dir = io.G2_AACGM_DIR
+
+
+def process(f, cache):
+    """Clean, AACGM, 10-s bins for one sat-day file, cached. Returns removal counts."""
     out = cache / f.name
     cnt_path = cache / (f.stem + ".json")
     if out.exists() and out.stat().st_mtime >= f.stat().st_mtime and cnt_path.exists():
-        counts_all.append(json.loads(cnt_path.read_text()))
-        continue
-    raw = pd.read_parquet(f)
-    c, cnt = cleaning.clean_ssj(raw)
+        return json.loads(cnt_path.read_text())
+    c, cnt = cleaning.clean_ssj(pd.read_parquet(f))
     c = c.rename(columns={"mlat": "mlat_madrigal", "mlt": "mlt_madrigal"})
     c["mlat"], c["mlon"], c["mlt"] = coords.geo_to_aacgm(c.time, c.gdlat, c.glon, c.gdalt)
-    # boundary check for the |Madrigal mlat| >= 40 download cut (see below)
     edge = c[c.mlat_madrigal.abs().between(40, 41)]
     cnt["edge_max_abs_aacgm"] = float(edge.mlat.abs().max()) if len(edge) else None
-    cnt["aacgm_minus_mad_p95"] = float(np.nanpercentile((c.mlat - c.mlat_madrigal).abs(), 95))
+    cnt["aacgm_minus_mad_p95"] = (
+        float(np.nanpercentile((c.mlat - c.mlat_madrigal).abs(), 95)) if len(c) else None
+    )
     cnt["file"] = f.name
-    agg = cleaning.aggregate_ssj(c, seconds=10)
-    agg.to_parquet(out, index=False)
+    cleaning.aggregate_ssj(c, seconds=10).to_parquet(out, index=False)
     cnt_path.write_text(json.dumps(cnt))
+    return cnt
+
+
+cache, cache_g2 = PROC / "dmsp_10s", PROC / "dmsp_10s_g2"
+cache.mkdir(exist_ok=True)
+cache_g2.mkdir(exist_ok=True)
+files = sorted(mad.glob("*/dms_*e.parquet"))
+files_g2 = sorted(g2dir.glob("*/dms_*e.parquet"))
+pop = pd.read_csv(mad / "population_days.csv", parse_dates=["day"])
+g2plus = set(pop.loc[pop.stratum.isin(["G2", "G3", "G4", "G5"]), "day"].dt.strftime("%Y%m%d"))
+have_g2 = {f.name for f in files_g2}
+use = [(f, cache_g2, "aacgm45") for f in files_g2] + [
+    (f, cache, "madrigal40") for f in files if f.name not in have_g2
+]
+g2_fallback = sum(1 for f, _, r in use if r == "madrigal40" and f.stem[4:12] in g2plus)
+counts_all = []
+for f, cdir, regime in use:
+    cnt = process(f, cdir)
+    cnt["cut_regime"] = regime
     counts_all.append(cnt)
 cnts = pd.DataFrame(counts_all)
+note(f"- Sat-days by cut regime: {cnts.cut_regime.value_counts().to_dict()}. G2+ sat-days without a "
+     f"re-downloaded file (kept as madrigal40): {g2_fallback}.")  # fmt: skip
+SUMMARY["sat_days_by_regime"] = cnts.cut_regime.value_counts().to_dict()
 tot = cnts[["input", "missing", "negative_or_huge", "spike", "kept"]].sum()
 note(f"- DMSP sat-days processed: {len(cnts):,}. 1-s samples in: {tot.input:,}; removed: missing "
      f"{tot.missing:,}, negative/>1000 mW m^-2 {tot.negative_or_huge:,}, isolated spikes {tot.spike:,}; "
@@ -97,8 +123,9 @@ SUMMARY["dmsp_removed"] = tot.to_dict()
 cnts.describe().T[["mean", "min", "max"]]
 
 # %% [markdown]
-# ### Analysis domain and the download latitude cut
-# Downloads kept |Madrigal mlat| >= 40. Madrigal's `mlat` is a different magnetic coordinate
+# ### Diagnostic: per-sector thresholds of the old download cut
+# *Diagnostic only since the two-regime design (2026-11-25); the analysis domain is
+# |AACGM| >= 45 with retention weights, section 1b.* The main download kept |Madrigal mlat| >= 40. Madrigal's `mlat` is a different magnetic coordinate
 # from AACGM, offset by up to ~15 deg where the field is most tilted. So the cut removed samples
 # up to different AACGM latitudes in different places. `cleaning.cut_thresholds` finds, per
 # hemisphere and 30-deg geographic-longitude sector, the |AACGM| above which nothing can have
@@ -117,36 +144,100 @@ for f in files:
         edge_rows.append(d[["glon", "aacgm"]])
 THRESH = cleaning.cut_thresholds(pd.concat(edge_rows, ignore_index=True))
 THRESH.to_csv(PROC / "dmsp_domain_thresholds.csv", index=False)
-MLAT_MIN = float(THRESH.threshold.min())
+MLAT_MIN = cleaning.DOMAIN_MIN_ABS_AACGM
 tw = THRESH.pivot(index="sector", columns="hemi", values="threshold").round(1)
 note(f"- AACGM vs Madrigal mlat: |difference| p95 per sat-day median {cnts.aacgm_minus_mad_p95.median():.2f} deg "
-     f"(max {cnts.aacgm_minus_mad_p95.max():.2f}). The domain threshold therefore varies by sector: "
+     f"(max {cnts.aacgm_minus_mad_p95.max():.2f}). The old cut's threshold therefore varies by sector: "
      f"{THRESH.threshold.min():.1f} to {THRESH.threshold.max():.1f} deg |AACGM MLat| "
      f"(median {THRESH.threshold.median():.1f}).")  # fmt: skip
-note("\n**Domain threshold |AACGM MLat| by geographic longitude sector (deg):**\n")
+note("\n**Diagnostic: old-cut threshold |AACGM MLat| by geographic longitude sector (deg):**\n")
 note(tw.to_markdown())
 SUMMARY["domain_threshold_range"] = [float(THRESH.threshold.min()), float(THRESH.threshold.max())]
 tw
 
+# %% [markdown]
+# ### 1b. Domain and weights under the two cut regimes
+# - Domain: |AACGM| >= 45 for every row.
+# - Retention map r(hemisphere, 1-deg AACGM MLat, 1-h MLT, satellite): the fraction of G2+
+#   (uncut) bins the old |Madrigal mlat| >= 40 cut would have kept (`cleaning.retention_map`;
+#   sparse satellite cells use the all-satellite value).
+# - weight = stratum weight x (1/r for `madrigal40` rows, 1 for `aacgm45` rows).
+# - Storm-only cells: r < 0.25 (or undefined). `madrigal40` rows there are dropped.
+# - Check: within each cell, does flux differ between bins the old cut keeps and removes?
+
 # %%
-dmsp = pd.concat([pd.read_parquet(cache / f.name) for f in files], ignore_index=True)
+parts = []
+for f, cdir, regime in use:
+    d = pd.read_parquet(cdir / f.name)
+    for c in d.select_dtypes("float64").columns:  # halves memory; float32 is ample for these
+        d[c] = d[c].astype("float32")
+    d["cut_regime"] = regime
+    parts.append(d)
+dmsp = pd.concat(parts, ignore_index=True)
+del parts
+dmsp["cut_regime"] = dmsp.cut_regime.astype("category")
 dmsp = dmsp.sort_values(["sat", "time"]).reset_index(drop=True)
-dmsp["in_domain"] = cleaning.in_domain(dmsp.mlat, dmsp.glon, THRESH)
+dmsp["in_sector_domain"] = cleaning.in_domain(dmsp.mlat, dmsp.glon, THRESH)  # diagnostic
 dmsp["hemi"] = np.where(dmsp.mlat >= 0, "N", "S")
 # Pass keys across midnight: computed per satellite on the concatenated, sorted bins, using the
 # lowest sector threshold so a pass is one continuous high-latitude crossing.
 dmsp["pass_id"] = -1
-for s, g in dmsp.groupby("sat"):
+for _s, g in dmsp.groupby("sat"):
     dmsp.loc[g.index, "pass_id"] = cleaning.pass_ids(g.time, g.mlat, min_abs_mlat=MLAT_MIN, max_gap_s=60)
 dmsp["pass_key"] = np.where(dmsp.pass_id >= 0, dmsp.sat.astype(int) * 10_000_000 + dmsp.pass_id, -1)
 w = io.dmsp_day_weights()
 w["day"] = pd.to_datetime(w["day"]).dt.date
 WEIGHTS = w
 dmsp["day"] = dmsp.time.dt.date
-dmsp = dmsp.merge(w[["day", "stratum", "weight"]], on="day", how="left")
+dmsp = dmsp.merge(
+    w[["day", "stratum", "weight"]].rename(columns={"weight": "weight_stratum"}), on="day", how="left"
+)
+note(f"- Stratum weights: {w.groupby('stratum').weight.first().round(3).to_dict()}")
+
+g2b = dmsp[(dmsp.cut_regime == "aacgm45") & (dmsp.mlat.abs() >= cleaning.DOMAIN_MIN_ABS_AACGM)]
+RMAP = cleaning.retention_map(g2b)
+RMAP.to_parquet(PROC / "dmsp_retention_map.parquet", index=False)
+dmsp = cleaning.regime_weights(dmsp, RMAP)
+m40 = dmsp[(dmsp.cut_regime == "madrigal40") & (dmsp.mlat.abs() >= cleaning.DOMAIN_MIN_ABS_AACGM)]
+inv = 1 / m40.loc[m40.in_domain, "r"]
+note(f"- Retention map: {RMAP.r.notna().sum():,} of {len(RMAP):,} cell-satellite entries defined "
+     f"({RMAP.pooled.mean():.1%} use the pooled all-satellite value). madrigal40 bins at |AACGM| >= 45: "
+     f"{len(m40):,}; dropped in storm-only cells: {(~m40.in_domain).sum():,} ({(~m40.in_domain).mean():.2%}). "
+     f"1/r on kept madrigal40 bins: median {inv.median():.2f}, p99 {inv.quantile(0.99):.2f}, max {inv.max():.2f}.")  # fmt: skip
+so = RMAP.assign(storm_only=~(RMAP.r >= cleaning.STORM_ONLY_R))
+so_cells = (
+    so[so.storm_only].groupby(["hemi", "mlat_bin", "mlt_bin"]).sat
+    .apply(lambda s: ",".join(map(str, sorted(s)))).reset_index()
+)  # fmt: skip
+so_cells.to_csv(ROOT / "reports" / "storm_only_cells.csv", index=False)
+so_tab = so[so.storm_only].groupby(["mlat_bin", "hemi"]).size().unstack(1).fillna(0).astype(int)
+note(f"\n- **Storm-only cells** (r < {cleaning.STORM_ONLY_R} or undefined; cell = hemisphere x 1-deg MLat x 1-h MLT, "
+     f"per satellite): {int(so.storm_only.sum())} cell-satellite entries, {len(so_cells)} distinct cells "
+     "(list in `reports/storm_only_cells.csv`). Entries by |AACGM MLat|:\n")  # fmt: skip
+note(so_tab.to_markdown())
+SUMMARY["storm_only_cell_entries"] = int(so.storm_only.sum())
+SUMMARY["storm_only_cells"] = int(len(so_cells))
+SUMMARY["madrigal40_dropped_frac"] = float((~m40.in_domain).mean())
+
+lcc = cleaning.location_cut_check(
+    dmsp[dmsp.cut_regime == "aacgm45"].assign(weight_stratum=lambda d: d.weight_stratum.fillna(1))
+)
+lcc.to_csv(ROOT / "reports" / "location_cut_check.csv", index=False)
+if len(lcc):
+    wts = lcc.n_kept + lcc.n_removed
+    note(f"\n- **Location-only removal check** (G2+ bins; {len(lcc)} cells with >= 30 kept and >= 30 removed bins): "
+         f"weighted-median log10 flux, kept minus removed: median over cells {lcc.diff_dex.median():+.3f} dex, "
+         f"bin-weighted mean {np.average(lcc.diff_dex, weights=wts):+.3f} dex, |diff| p90 "
+         f"{lcc.diff_dex.abs().quantile(0.9):.3f} dex; KS statistic median {lcc.ks.median():.3f}; "
+         f"cells with KS p < 0.01: {(lcc.ks_p < 0.01).mean():.0%}. With thousands of bins per cell, small shifts "
+         "reach significance; the dex difference is the size that matters. Table: `reports/location_cut_check.csv`.")  # fmt: skip
+    SUMMARY["location_check_median_diff_dex"] = float(lcc.diff_dex.median())
+    SUMMARY["location_check_p90_abs_diff_dex"] = float(lcc.diff_dex.abs().quantile(0.9))
+else:
+    note("\n- Location-only removal check: no cell has enough kept and removed bins.")
 note(f"- DMSP 10-s bins: {len(dmsp):,} ({dmsp.in_domain.mean():.1%} in domain), {dmsp.pass_key.nunique() - 1:,} passes, "
      f"{dmsp.day.nunique():,} days, satellites {sorted(dmsp.sat.unique().tolist())}. "
-     f"Bins without a weight: {dmsp.weight.isna().sum()}.")  # fmt: skip
+     f"In-domain bins without a weight: {(dmsp.in_domain & dmsp.weight.isna()).sum()}.")  # fmt: skip
 note(f"- Mean energy at the 30 keV cap (any 1-s sample in bin): {(dmsp.eavg_sat_frac > 0).mean():.2%} of bins; "
      f"mean energy undefined (flux < 0.01 mW m^-2): {dmsp.eavg_kev.isna().mean():.1%} of bins.")  # fmt: skip
 
@@ -156,7 +247,8 @@ note(f"- Mean energy at the 30 keV cap (any 1-s sample in bin): {(dmsp.eavg_sat_
 # Storm-time aurora reaches down to these latitudes. A pass counts in a sector if it has at
 # least one 10-s bin with 45 <= |AACGM MLat| < 60 there. Its storm level is the G level of the
 # 3-h GFZ Kp interval containing that bin. `in_domain` shows how much of each sector's band
-# lies above its download-cut threshold (bins below it may be missing).
+# lies above the old cut's sector threshold; G2+ sat-days now come from the |AACGM| >= 45
+# re-download, so their bins below that threshold are present.
 
 # %%
 gfz_kp = io.parse_gfz_kp(RAW / "indices" / "gfz_kp_since_1932.txt")
@@ -166,13 +258,13 @@ band["g"] = cleaning.g_level(kp3.reindex(band.time.dt.floor("3h")).to_numpy())
 band = band[band.g >= 3]
 band["sector"] = (np.mod(band.glon, 360) // 30 * 30).astype(int)
 g3 = band.groupby(["hemi", "sector"]).agg(
-    passes=("pass_key", "nunique"), bins=("time", "size"), in_domain=("in_domain", "mean"),
+    passes=("pass_key", "nunique"), bins=("time", "size"), in_domain=("in_sector_domain", "mean"),
     g4plus_passes=("pass_key", lambda s: s[band.loc[s.index, "g"] >= 4].nunique()),
 ).reset_index()  # fmt: skip
 g3_tab = g3.pivot(index="sector", columns="hemi", values=["passes", "g4plus_passes", "in_domain"]).round(2)
 g3_tab.columns = [f"{a}_{b}" for a, b in g3_tab.columns]
 note(f"\n- G3+ passes with bins at 45-60 deg |AACGM|: {band.pass_key.nunique():,} passes, {len(band):,} bins "
-     f"({band.in_domain.mean():.0%} of them inside the sector domain).")  # fmt: skip
+     f"({band.in_sector_domain.mean():.0%} of them above the old cut's sector threshold).")  # fmt: skip
 note("\n**G3+ storm passes at 45-60 deg |AACGM MLat|, by 30-deg geographic longitude sector:**\n")
 note(g3_tab.fillna(0).to_markdown())
 SUMMARY["g3_band_passes"] = int(band.pass_key.nunique())
@@ -388,7 +480,7 @@ note("\n**Processed tables:**\n")
 note(shapes.to_markdown(index=False))
 (ROOT / "reports" / "data_quality_02.md").write_text(
     "# Data quality report - notebook 02\n\nGenerated by `notebooks/02_clean_and_align`. DMSP numbers cover "
-    "the days downloaded when the notebook ran (download in progress).\n\n" + "\n".join(REPORT) + "\n",
+    "the final DMSP sample (quiet days stopped at the user's request, 2026-11-26).\n\n" + "\n".join(REPORT) + "\n",
     encoding="utf-8",
 )
 (ROOT / "reports" / "gate1_numbers.json").write_text(json.dumps(SUMMARY, indent=1, default=str), encoding="utf-8")
