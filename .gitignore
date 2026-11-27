@@ -38,6 +38,7 @@ rag/chroma/
 *.parquet
 MODEL_CARD.md
 CLAUDE.md
+PLAN.md
 # node
 node_modules/
 web/dist/
