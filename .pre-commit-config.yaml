@@ -4,9 +4,9 @@ repos:
     hooks:
       # data samples are byte-exact excerpts of downloaded files: never rewrite them
       - id: trailing-whitespace
-        exclude: ^data/samples/
+        exclude: ^(data/samples|models)/
       - id: end-of-file-fixer
-        exclude: ^data/samples/
+        exclude: ^(data/samples|models)/
       - id: check-yaml
       - id: check-added-large-files
         args: ["--maxkb=51200"]  # 50 MB cap per project rules

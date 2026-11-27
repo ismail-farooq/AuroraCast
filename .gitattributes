@@ -5,3 +5,5 @@
 *.cmd text eol=crlf
 # data samples are byte-exact excerpts of downloaded files: no line-ending conversion
 data/samples/** -text
+# deployed model files are checked against sha256 hashes: store them byte-exact
+models/** -text
