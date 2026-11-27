@@ -1,0 +1,74 @@
+# Forecast update on GitHub Actions: one poller cycle (api/poller.py --once) builds the live
+# snapshot from SWPC/DONKI/GFZ feeds with the deployed models (models/, hash-checked).
+# Test stage: runs on demand or when this file changes, and keeps the snapshot as a run artifact.
+# The schedule and publishing step come once this works.
+name: forecast
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [".github/workflows/forecast.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: forecast
+  cancel-in-progress: false
+
+jobs:
+  forecast:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      # The poller needs no torch / sentence-transformers (chatbot only; aurora.models imports
+      # torch lazily), so they and the CUDA wheels are left out. aurora itself: --no-deps.
+      - name: Install dependencies
+        run: |
+          pip install uv
+          grep -v -E '^(nvidia-|cuda-|triton|torch==|sentence-transformers==)' requirements.txt > /tmp/req.txt
+          uv pip install --system -r /tmp/req.txt
+          uv pip install --system --no-deps -e .
+
+      - name: Run one forecast cycle
+        env:
+          NASA_API_KEY: ${{ secrets.NASA_API_KEY }}  # optional; DEMO_KEY without it
+        run: python -m api.poller --once --out live/snapshot.json
+
+      - name: Summary
+        if: always()
+        run: |
+          python - <<'EOF'
+          import json, os, pathlib
+          p = pathlib.Path("live/snapshot.json")
+          lines = []
+          if not p.exists():
+              lines.append("No snapshot written.")
+          else:
+              s = json.loads(p.read_text())
+              lines += [f"Snapshot generated at {s['generated_at']} ({p.stat().st_size / 1e6:.2f} MB)", "",
+                        "| frame | valid at | cells |", "|---|---|---|"]
+              lines += [f"| {k} | {v['valid_at']} | {len(v['cells'])} |" for k, v in s["ovals"].items()]
+              lines += ["", "| feed | ok | error |", "|---|---|---|"]
+              lines += [f"| {n} | {f['ok']} | {f.get('error') or ''} |" for n, f in s["sources"].items()]
+              lines += ["", "Notes: " + ("; ".join(s.get("notes", [])) or "none")]
+          text = "\n".join(lines)
+          print(text)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
+              f.write(text + "\n")
+          EOF
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: snapshot
+          path: live/snapshot.json
+          if-no-files-found: warn
+          retention-days: 3
