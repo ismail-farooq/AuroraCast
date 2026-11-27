@@ -428,3 +428,28 @@ def weighted_quantile(x: pd.Series | np.ndarray, w: pd.Series | np.ndarray, q: f
     o = np.argsort(x)
     cw = np.cumsum(w[o])
     return float(x[o][np.searchsorted(cw, q * cw[-1], side="left").clip(0, len(x) - 1)])
+
+
+def zero_flux_sat_days(
+    df: pd.DataFrame, min_abs_mlat: float = DOMAIN_MIN_ABS_AACGM, min_bins: int = 100
+) -> pd.DataFrame:
+    """Satellite-days whose electron energy flux is exactly 0 in every 10-s bin at
+    |AACGM| >= `min_abs_mlat` (instrument or processing fault, not a quiet day; user decision
+    2026-11-26). Needs columns sat, time, mlat, eflux_mw_m2. Days with fewer than `min_bins`
+    such bins are not judged. Returns sat, day, bins."""
+    d = df[np.abs(df["mlat"].to_numpy(dtype=float)) >= min_abs_mlat]
+    g = d.assign(day=d["time"].dt.floor("D")).groupby(["sat", "day"], observed=True)["eflux_mw_m2"]
+    st = g.agg(bins="size", mx="max").reset_index()
+    bad = st[(st.bins >= min_bins) & (st.mx == 0)]
+    return bad[["sat", "day", "bins"]].reset_index(drop=True)
+
+
+def drop_sat_days(df: pd.DataFrame, bad: pd.DataFrame) -> pd.DataFrame:
+    """Remove every row of the listed (sat, day) pairs."""
+    if bad.empty:
+        return df
+    key = df["time"].dt.floor("D")
+    m = pd.MultiIndex.from_arrays([df["sat"].to_numpy(), key]).isin(
+        pd.MultiIndex.from_arrays([bad["sat"].to_numpy(), bad["day"]])
+    )
+    return df[~m]

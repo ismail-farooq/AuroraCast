@@ -175,6 +175,15 @@ for f, cdir, regime in use:
     parts.append(d)
 dmsp = pd.concat(parts, ignore_index=True)
 del parts
+# Sat-days with zero flux in every bin at |AACGM| >= 45 are instrument/processing faults, not
+# quiet days (user decision 2026-11-26): dropped here, before passes, weights and features.
+BAD_DAYS = cleaning.zero_flux_sat_days(dmsp)
+n0 = len(dmsp)
+dmsp = cleaning.drop_sat_days(dmsp, BAD_DAYS)
+note(f"- Zero-flux sat-days dropped (all |AACGM| >= 45 bins exactly 0; user decision 2026-11-26): "
+     f"{len(BAD_DAYS)} ({', '.join(f'F{s} {d:%Y-%m-%d}' for s, d in zip(BAD_DAYS.sat, BAD_DAYS.day, strict=True)) or 'none'}); "
+     f"{n0 - len(dmsp):,} 10-s bins removed.")  # fmt: skip
+SUMMARY["zero_flux_sat_days"] = [f"F{s} {d:%Y-%m-%d}" for s, d in zip(BAD_DAYS.sat, BAD_DAYS.day, strict=True)]
 dmsp["cut_regime"] = dmsp.cut_regime.astype("category")
 dmsp = dmsp.sort_values(["sat", "time"]).reset_index(drop=True)
 dmsp["in_sector_domain"] = cleaning.in_domain(dmsp.mlat, dmsp.glon, THRESH)  # diagnostic

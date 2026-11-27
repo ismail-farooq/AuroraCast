@@ -33,7 +33,8 @@ this file. Numbers come from `reports/gate2_04.md` and its supplements unless st
 - **Bad sat-day in the data: F18 2024-05-31.** Every in-domain 10-s bin that day has electron
   energy flux exactly 0 (28 passes; 0.02% of passes; no other all-zero sat-day). This is likely
   an instrument or processing fault, not a quiet day. It is in both test periods, and it is the
-  largest single "miss" in notebook 07. Cleaning does not remove it yet (proposed fix pending).
+  largest single "miss" in notebook 07. Dropped in cleaning since 2026-11-26 (user decision):
+  any sat-day with zero flux in every bin at |AACGM| >= 45.
 - **Aurora colour** is a physics-derived estimate from predicted flux and mean energy. There
   is no ground truth.
 
