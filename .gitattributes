@@ -3,3 +3,5 @@
 *.jpg binary
 *.ipynb text eol=lf
 *.cmd text eol=crlf
+# data samples are byte-exact excerpts of downloaded files: no line-ending conversion
+data/samples/** -text

@@ -1,0 +1,1 @@
+{"input": 47494, "missing": 0, "negative_or_huge": 0, "spike": 0, "kept": 47494, "edge_max_abs_aacgm": 45.61217133549238, "aacgm_minus_mad_p95": 3.6821797400374114, "file": "dms_20100101_16e.parquet"}

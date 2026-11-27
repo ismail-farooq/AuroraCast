@@ -9,6 +9,7 @@ import land110 from 'world-atlas/land-110m.json'
 import type { OvalGrid } from '../lib/types'
 import { type ColorLut, type Rendering, lookup } from '../lib/colorLut'
 import { latLonToVec3, subsolarPoint, vec3ToLatLon } from '../lib/geo'
+import { boundaryRuns, smoothRun } from '../lib/boundary'
 
 /** Aurora shell radius: 1 = Earth's surface. Real 110-250 km would be 1.017-1.04; the shell is
  * drawn at 1.035 so it separates clearly from the ground. */
@@ -174,23 +175,20 @@ function BoundaryLines({ oval }: { oval: OvalGrid | null }) {
     const out: { pts: THREE.Vector3[]; color: string; dashed: boolean; width: number }[] = []
     for (const hemi of [1, -1]) {
       const b = oval.boundary.filter((p) => Math.sign(p.lat) === hemi).sort((a, c) => a.lon - c.lon)
-      if (b.length < 10) continue
-      // circular 7-point moving average along longitude removes the 1-deg grid staircase
-      const smooth = (v: number[]) =>
-        v.map((_, i) => {
-          let s = 0
-          for (let k = -3; k <= 3; k++) s += v[(i + k + v.length) % v.length]
-          return s / 7
-        })
-      const mk = (f: (p: (typeof b)[number]) => number) => {
-        const lats = smooth(b.map(f))
-        const pts = b.map((p, i) => latLonToVec3(lats[i], p.lon, AURORA_R + 0.002))
-        pts.push(pts[0].clone())
-        return pts
+      const lons = b.map((p) => p.lon)
+      const draw = (vals: (number | null)[], color: string, dashed: boolean, width: number) => {
+        for (const run of boundaryRuns(lons, vals)) {
+          if (run.length < 5) continue
+          const circular = run.length >= 360
+          const lats = smoothRun(run, circular)
+          const pts = run.map((p, i) => latLonToVec3(lats[i], p.lon, AURORA_R + 0.002))
+          if (circular) pts.push(pts[0].clone())
+          out.push({ pts, color, dashed, width })
+        }
       }
-      out.push({ pts: mk((p) => p.lat), color: '#ffffff', dashed: false, width: 1.6 })
-      out.push({ pts: mk((p) => p.latLo), color: '#9fd3ff', dashed: true, width: 1.0 })
-      out.push({ pts: mk((p) => p.latHi), color: '#9fd3ff', dashed: true, width: 1.0 })
+      draw(b.map((p) => p.lat), '#ffffff', false, 1.6)
+      draw(b.map((p) => p.latLo), '#9fd3ff', true, 1.0)
+      draw(b.map((p) => p.latHi), '#9fd3ff', true, 1.0)
     }
     return out
   }, [oval])

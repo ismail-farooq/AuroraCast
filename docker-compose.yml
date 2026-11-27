@@ -1,0 +1,30 @@
+# One poller, any number of API workers (CLAUDE.md 2026-11-25). Both services use the same image
+# (see Dockerfile), which already contains the models, the chatbot index and the web page.
+#
+#   docker compose up -d --build      then open http://localhost:8000
+#
+# Keys come from .env in this folder (compose reads it for ${...}); only the key each service
+# needs is passed in. The poller writes the snapshot to a shared volume; the API only reads it.
+services:
+  poller:
+    build: .
+    image: aurora-forecast:latest
+    command: ["python", "-m", "api.poller"]
+    environment:
+      NASA_API_KEY: ${NASA_API_KEY:-}     # DONKI CMEs (DEMO_KEY limits apply without it)
+    volumes:
+      - live:/app/data/live
+    restart: unless-stopped
+  api:
+    image: aurora-forecast:latest
+    depends_on: [poller]
+    ports: ["8000:8000"]
+    environment:
+      GROQ_API_KEY: ${GROQ_API_KEY:-}     # chatbot (the rest of the app works without it)
+      AURORA_CHAT_MODEL: ${AURORA_CHAT_MODEL:-}
+    volumes:
+      - live:/app/data/live:ro
+    restart: unless-stopped
+
+volumes:
+  live:

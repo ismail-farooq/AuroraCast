@@ -7,7 +7,9 @@ metric is weighted. The helpers here take an optional weight array and use it ev
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -276,6 +278,32 @@ class CQR:
             rows.append({"level": k, "n_cal": int(cnt[k]), "levels_used": sorted(use), "q": qk})
         self.group_info = pd.DataFrame(rows)
         return self
+
+    def save(self, prefix: str | Path) -> None:
+        """Write `<prefix>_lo.txt`, `<prefix>_hi.txt` (LightGBM boosters) and `<prefix>.json`
+        (alpha, pooled q, per-level q and the levels used)."""
+        p = Path(prefix)
+        self.lo_model.save_model(str(p.with_name(p.name + "_lo.txt")))
+        self.hi_model.save_model(str(p.with_name(p.name + "_hi.txt")))
+        meta = {"alpha": self.alpha, "q": self.q,
+                "q_groups": {str(k): v for k, v in (self.q_groups or {}).items()},
+                "group_info": None if self.group_info is None
+                else self.group_info.to_dict("records")}  # fmt: skip
+        p.with_name(p.name + ".json").write_text(json.dumps(meta, indent=1, default=str) + "\n")
+
+    @classmethod
+    def load(cls, prefix: str | Path) -> CQR:
+        """Inverse of `save`."""
+        import lightgbm as lgb
+
+        p = Path(prefix)
+        meta = json.loads(p.with_name(p.name + ".json").read_text())
+        c = cls(alpha=meta["alpha"], q=meta["q"])
+        c.lo_model = lgb.Booster(model_file=str(p.with_name(p.name + "_lo.txt")))
+        c.hi_model = lgb.Booster(model_file=str(p.with_name(p.name + "_hi.txt")))
+        c.q_groups = {int(k): v for k, v in meta["q_groups"].items()} or None
+        c.group_info = pd.DataFrame(meta["group_info"]) if meta["group_info"] else None
+        return c
 
     def predict(self, X, groups=None) -> tuple[np.ndarray, np.ndarray]:
         """Interval [lo - q, hi + q]; per-level q when `groups` is given and levels are fitted."""

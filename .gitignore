@@ -14,10 +14,11 @@ __pycache__/
 .coverage
 htmlcov/
 .ipynb_checkpoints/
-
+tests/
 # data and models (reproduced by `make data` / `make train`; DVC tracks pointers)
 data/raw/*
 data/processed/*
+data/live/
 !data/raw/.gitkeep
 !data/processed/.gitkeep
 !data/raw/manifest.json
@@ -27,6 +28,7 @@ models/*
 !models/*.dvc
 !models/*.json
 mlruns/
+scripts/
 mlartifacts/
 rag/chroma/
 *.cdf
@@ -34,7 +36,8 @@ rag/chroma/
 *.h5
 *.nc
 *.parquet
-
+MODEL_CARD.md
+CLAUDE.md
 # node
 node_modules/
 web/dist/
@@ -48,3 +51,68 @@ Thumbs.db
 
 # claude local settings
 .claude/settings.local.json
+.claude/
+
+# reports/: only the latest reports are tracked (user request 2026-11-27); everything else,
+# figures included, stays local
+reports/*
+!reports/data_quality_02.md
+!reports/eda_03.md
+!reports/evaluation_07.md
+!reports/unsupervised_05.md
+
+# notebooks/: only the executed .ipynb files are tracked (user decision 2026-11-27). The jupytext
+# .py pairs stay local; `make notebooks` recreates a missing one from its .ipynb.
+notebooks/*.py
+
+# data/samples/: one small example per data category is tracked (user request 2026-11-27)
+!data/samples/
+!data/samples/**
+
+# models/: the files the live app loads are tracked (user request 2026-11-27): the 37 files
+# listed in models/deploy_manifest.json (sha256 checked at load) and the analog library.
+!models/eval/
+models/eval/*
+!models/eval/flux_B_eavg_lgb.txt
+!models/eval/flux_B_flux_cqr.json
+!models/eval/flux_B_flux_cqr_hi.txt
+!models/eval/flux_B_flux_cqr_lo.txt
+!models/eval/flux_B_flux_lgb.txt
+!models/eval/kpdst_dst_1h_cqr.json
+!models/eval/kpdst_dst_1h_cqr_hi.txt
+!models/eval/kpdst_dst_1h_cqr_lo.txt
+!models/eval/kpdst_dst_1h_lgb.txt
+!models/eval/kpdst_dst_min_d1_cqr.json
+!models/eval/kpdst_dst_min_d1_cqr_hi.txt
+!models/eval/kpdst_dst_min_d1_cqr_lo.txt
+!models/eval/kpdst_dst_min_d1_lgb.txt
+!models/eval/kpdst_dst_min_d2_cqr.json
+!models/eval/kpdst_dst_min_d2_cqr_hi.txt
+!models/eval/kpdst_dst_min_d2_cqr_lo.txt
+!models/eval/kpdst_dst_min_d2_lgb.txt
+!models/eval/kpdst_dst_min_d3_cqr.json
+!models/eval/kpdst_dst_min_d3_cqr_hi.txt
+!models/eval/kpdst_dst_min_d3_cqr_lo.txt
+!models/eval/kpdst_dst_min_d3_lgb.txt
+!models/eval/kpdst_kp_1h_cqr.json
+!models/eval/kpdst_kp_1h_cqr_hi.txt
+!models/eval/kpdst_kp_1h_cqr_lo.txt
+!models/eval/kpdst_kp_1h_lgb.txt
+!models/eval/kpdst_kp_max_d1_cqr.json
+!models/eval/kpdst_kp_max_d1_cqr_hi.txt
+!models/eval/kpdst_kp_max_d1_cqr_lo.txt
+!models/eval/kpdst_kp_max_d1_lgb.txt
+!models/eval/kpdst_kp_max_d2_cqr.json
+!models/eval/kpdst_kp_max_d2_cqr_hi.txt
+!models/eval/kpdst_kp_max_d2_cqr_lo.txt
+!models/eval/kpdst_kp_max_d2_lgb.txt
+!models/eval/kpdst_kp_max_d3_cqr.json
+!models/eval/kpdst_kp_max_d3_cqr_hi.txt
+!models/eval/kpdst_kp_max_d3_cqr_lo.txt
+!models/eval/kpdst_kp_max_d3_lgb.txt
+!models/analog_library.parquet
+
+# RAG corpus: the Docker build indexes it (rag/chroma/ itself stays ignored)
+!data/raw/rag/
+data/raw/rag/*
+!data/raw/rag/corpus.jsonl

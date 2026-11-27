@@ -400,7 +400,9 @@ HOURLY_SPEC: dict[str, tuple[str, int, str]] = {
     "v_mean_1h": ("v_kms", 1, "mean"),
     "v_mean_6h": ("v_kms", 6, "mean"),
     "v_max_24h": ("v_kms", 24, "max"),
-    "v_mean_72h": ("v_kms", 72, "mean"),
+    # v_mean_72h dropped 2026-11-27 (user decision): live RTSW serves only ~24 h of 1-min data,
+    # so a 72-h window (>= 36 h needed) cannot be computed at serving time. No window here may
+    # exceed 24 h (MAX_LIVE_SW_HOURS).
     "n_mean_1h": ("n_cc", 1, "mean"),
     "n_mean_6h": ("n_cc", 6, "mean"),
     "t_mean_3h": ("t_k", 3, "mean"),
@@ -413,6 +415,7 @@ HOURLY_SPEC: dict[str, tuple[str, int, str]] = {
     "newell_max_24h": ("newell", 24, "max"),
 }
 HOURLY_SW_FEATURES = list(HOURLY_SPEC)
+MAX_LIVE_SW_HOURS = 24  # longest hourly window the live RTSW feed (~24 h) supports
 KPDST_FEATURES = [
     *HOURLY_SW_FEATURES,
     *KP_FEATURES,

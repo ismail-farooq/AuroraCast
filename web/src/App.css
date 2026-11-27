@@ -62,6 +62,38 @@
   position: relative;
   min-height: 0;
 }
+.where-wrap {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  width: 290px;
+  z-index: 2;
+}
+.where-mobile {
+  display: none;
+}
+.where-wrap .card {
+  background: rgba(10, 19, 32, 0.88);
+}
+.spots {
+  margin: 8px 0 0;
+  padding-left: 18px;
+  font-size: 13px;
+  color: #d6e2ee;
+}
+.spots li + li {
+  margin-top: 6px;
+}
+.meta.fine {
+  font-size: 11px;
+  opacity: 0.8;
+}
+
+.legend-note {
+  color: #8a9bb0;
+  font-style: italic;
+}
+
 .legend {
   position: absolute;
   left: 12px;
@@ -190,9 +222,18 @@ input[type='range'] {
   stroke: #6fe3a1;
   stroke-width: 2;
 }
-.kpchart .now {
+.kpchart .obsline {
   stroke: #ffcc33;
-  stroke-width: 1.5;
+  stroke-width: 2.5;
+}
+.badge.live {
+  background: #0b3a26;
+  color: #8ff0bd;
+  border: 1px solid #1e7a4f;
+}
+.seg button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 .kpchart .tick {
   fill: #7f93a8;
@@ -262,6 +303,13 @@ input[type='range'] {
 
 /* Mobile: globe on top, panel as a scrolling sheet below */
 @media (max-width: 820px) {
+  .where-wrap {
+    display: none; /* shown in the stacked panel instead (.where-mobile) */
+  }
+  .where-mobile {
+    display: block;
+  }
+
   .app,
   .app:has(.panel) {
     grid-template-columns: 1fr;
@@ -297,4 +345,21 @@ input[type='range'] {
   .toggle {
     white-space: nowrap;
   }
+}
+
+.chat-log .msg {
+  margin: 6px 0;
+}
+.chat-log .msg.user p:first-child {
+  color: #cfe0f0;
+  font-weight: 600;
+}
+.chat-log .msg.assistant p:first-child {
+  white-space: pre-wrap;
+}
+.chat-log .error-inline {
+  color: #ff9c8a;
+}
+.chat-log a {
+  color: #9fd3ff;
 }

@@ -1,0 +1,46 @@
+import { describe, expect, it } from 'vitest'
+import type { ColorLut } from './colorLut'
+import { observe } from './observer'
+import type { OvalGrid } from './types'
+
+// Flat LUT: 557.7 nm brightness = 2000 R per mW m^-2 at every energy, no red line.
+const grid = [0.1, 1, 10]
+const lut: ColorLut = {
+  note: 'test',
+  eavg_kev: grid,
+  q_mw_m2: grid,
+  rgb_camera: grid.map(() => grid.map(() => [0, 1, 0])),
+  rgb_eye: grid.map(() => grid.map(() => [0, 1, 0])),
+  i5577: grid.map(() => grid.map((q) => 2000 * q)),
+  i6300: grid.map(() => grid.map(() => 0)),
+  i4278: grid.map(() => grid.map(() => 0)),
+  h5577: [],
+  h6300: [],
+}
+
+const oval = (flux: number): OvalGrid =>
+  ({ cells: [{ lat: 70, lon: 0, efluxMwM2: flux, eavgKev: 1 }] }) as unknown as OvalGrid
+// 2026-12-21 00:00 UTC: polar night at 70N, 0E
+const night = new Date(Date.UTC(2026, 11, 21, 0, 0))
+
+describe('observe', () => {
+  it('reports faint aurora in view when it is below the naked-eye threshold', () => {
+    const a = observe(70, 0, night, oval(0.1), lut) // 200 R (on a grid node)
+    expect(a.verdict).toBe('not visible')
+    expect(a.inView?.r).toBeCloseTo(200)
+    expect(a.inView?.red).toBe(false)
+    expect(a.colorNote).toMatch(/too faint for the naked eye/)
+  })
+
+  it('calls bright aurora overhead visible', () => {
+    const a = observe(70, 0, night, oval(1), lut) // 2000 R
+    expect(a.verdict).toBe('overhead')
+    expect(a.inView?.r).toBeCloseTo(2000)
+  })
+
+  it('has nothing in view when there is no aurora', () => {
+    const a = observe(70, 0, night, { cells: [] } as unknown as OvalGrid, lut)
+    expect(a.inView).toBeNull()
+    expect(a.colorNote).toMatch(/No predicted aurora/)
+  })
+})

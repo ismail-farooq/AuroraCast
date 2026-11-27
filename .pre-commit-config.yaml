@@ -2,8 +2,11 @@ repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v5.0.0
     hooks:
+      # data samples are byte-exact excerpts of downloaded files: never rewrite them
       - id: trailing-whitespace
+        exclude: ^data/samples/
       - id: end-of-file-fixer
+        exclude: ^data/samples/
       - id: check-yaml
       - id: check-added-large-files
         args: ["--maxkb=51200"]  # 50 MB cap per project rules

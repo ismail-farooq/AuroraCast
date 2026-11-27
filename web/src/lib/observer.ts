@@ -18,12 +18,16 @@ export interface ObserverAnswer {
   brightestR: number | null
   distanceKm: number | null
   colorNote: string
+  /** Brightest aurora above the horizon whether or not it reaches the naked-eye threshold, so a
+   * "not visible" answer can say how faint it is. `r` is eye-weighted (630 nm x 0.3). */
+  inView: { r: number; red: boolean; el: number; direction: string; distanceKm: number } | null
 }
 
 export function observe(lat: number, lon: number, time: Date, oval: OvalGrid, lut: ColorLut): ObserverAnswer {
   const sun = sunElevationDeg(time, lat, lon)
   const darkness = sun < -12 ? 'dark' : sun < -6 ? 'twilight' : 'daylight'
   let best: { score: number; el: number; brg: number; r5577: number; d: number; red: boolean } | null = null
+  let top: { r: number; red: boolean; el: number; brg: number; d: number } | null = null
   for (const c of oval.cells) {
     const d = distanceKm(lat, lon, c.lat, c.lon)
     if (d > 2000) continue
@@ -36,12 +40,15 @@ export function observe(lat: number, lon: number, time: Date, oval: OvalGrid, lu
       { el: elR, r: i6300 * 0.3, red: true }, // the eye is far less sensitive to 630 nm
     ]
     for (const k of candidates) {
-      if (k.el < MIN_ELEV_DEG || k.r < VISIBLE_5577_R) continue
+      if (k.el < MIN_ELEV_DEG) continue
+      if (!top || k.r > top.r) top = { r: k.r, red: k.red, el: k.el, brg: bearingDeg(lat, lon, c.lat, c.lon), d }
+      if (k.r < VISIBLE_5577_R) continue
       const score = Math.log10(k.r) + k.el / 30
       if (!best || score > best.score) best = { score, el: k.el, brg: bearingDeg(lat, lon, c.lat, c.lon), r5577: k.r, d, red: k.red }
     }
   }
-  const base = { lat, lon, sunElevDeg: sun, darkness } as const
+  const inView = top ? { r: top.r, red: top.red, el: top.el, direction: compass(top.brg), distanceKm: top.d } : null
+  const base = { lat, lon, sunElevDeg: sun, darkness, inView } as const
   if (!best || darkness === 'daylight') {
     return {
       ...base,
@@ -50,7 +57,12 @@ export function observe(lat: number, lon: number, time: Date, oval: OvalGrid, lu
       elevationDeg: null,
       brightestR: best ? best.r5577 : null,
       distanceKm: null,
-      colorNote: darkness === 'daylight' ? 'Sun is up (above -6 deg): aurora is not visible.' : 'No aurora above the threshold within view.',
+      colorNote:
+        darkness === 'daylight'
+          ? 'Sun is up (above -6 deg): aurora is not visible.'
+          : inView
+            ? `Aurora is predicted in view but too faint for the naked eye (threshold ~${VISIBLE_5577_R / 1000} kR). A long camera exposure may still show it.`
+            : 'No predicted aurora above the horizon from here.',
     }
   }
   const verdict = best.el > 60 ? 'overhead' : best.el > 20 ? 'high' : 'low on horizon'

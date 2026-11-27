@@ -1,0 +1,200 @@
+{
+ "name": "aurora-forecast split B (evaluation models, deployed 2026-11-27)",
+ "created": "2026-11-27T17:30:25+00:00",
+ "reference_sat": 17,
+ "flux": {
+  "model": "eval/flux_B_flux_lgb.txt",
+  "cqr": "eval/flux_B_flux_cqr",
+  "target": "log10 electron energy flux (mW m^-2)",
+  "fit": [
+   "2010-01-01",
+   "2023-04-01"
+  ],
+  "calibration": [
+   "2023-04-01",
+   "2024-04-01"
+  ],
+  "test": [
+   "2024-05-01",
+   "2025-01-01"
+  ],
+  "intervals": "90% CQR, Kp-binned by last completed Kp"
+ },
+ "eavg": {
+  "model": "eval/flux_B_eavg_lgb.txt",
+  "target": "log10 mean electron energy (keV)"
+ },
+ "kpdst": {
+  "kp_1h": {
+   "model": "eval/kpdst_kp_1h_lgb.txt",
+   "cqr": "eval/kpdst_kp_1h_cqr",
+   "description": "Kp of the hour [t, t+1 h) (the 3-h value it falls in); known about 1 h after t"
+  },
+  "dst_1h": {
+   "model": "eval/kpdst_dst_1h_lgb.txt",
+   "cqr": "eval/kpdst_dst_1h_cqr",
+   "description": "Dst of the hour [t, t+1 h); known 1 h after t"
+  },
+  "kp_max_d1": {
+   "model": "eval/kpdst_kp_max_d1_lgb.txt",
+   "cqr": "eval/kpdst_kp_max_d1_cqr",
+   "description": "max Kp over hours [t, t+24 h)"
+  },
+  "kp_max_d2": {
+   "model": "eval/kpdst_kp_max_d2_lgb.txt",
+   "cqr": "eval/kpdst_kp_max_d2_cqr",
+   "description": "max Kp over hours [t+24 h, t+48 h)"
+  },
+  "kp_max_d3": {
+   "model": "eval/kpdst_kp_max_d3_lgb.txt",
+   "cqr": "eval/kpdst_kp_max_d3_cqr",
+   "description": "max Kp over hours [t+48 h, t+72 h)"
+  },
+  "dst_min_d1": {
+   "model": "eval/kpdst_dst_min_d1_lgb.txt",
+   "cqr": "eval/kpdst_dst_min_d1_cqr",
+   "description": "min Dst over hours [t, t+24 h)"
+  },
+  "dst_min_d2": {
+   "model": "eval/kpdst_dst_min_d2_lgb.txt",
+   "cqr": "eval/kpdst_dst_min_d2_cqr",
+   "description": "min Dst over hours [t+24 h, t+48 h)"
+  },
+  "dst_min_d3": {
+   "model": "eval/kpdst_dst_min_d3_lgb.txt",
+   "cqr": "eval/kpdst_dst_min_d3_cqr",
+   "description": "min Dst over hours [t+48 h, t+72 h)"
+  }
+ },
+ "kpdst_features": [
+  "bz_mean_1h",
+  "bz_mean_3h",
+  "bz_mean_6h",
+  "bz_mean_24h",
+  "bz_min_6h",
+  "by_mean_3h",
+  "b_mean_3h",
+  "b_max_24h",
+  "v_mean_1h",
+  "v_mean_6h",
+  "v_max_24h",
+  "n_mean_1h",
+  "n_mean_6h",
+  "t_mean_3h",
+  "pdyn_mean_1h",
+  "pdyn_max_24h",
+  "newell_mean_1h",
+  "newell_mean_3h",
+  "newell_mean_6h",
+  "newell_mean_24h",
+  "newell_max_24h",
+  "kp_last",
+  "kp_max_24h",
+  "kp_mean_24h",
+  "dst_last",
+  "dst_min_24h",
+  "dst_change_3h",
+  "f107_prev",
+  "f107_81d",
+  "cme_max_speed_96h",
+  "cme_hours_since",
+  "cme_enlil_dt_h",
+  "doy_sin",
+  "doy_cos",
+  "ut_sin",
+  "ut_cos"
+ ],
+ "flux_features": [
+  "abs_mlat",
+  "mlt_sin",
+  "mlt_cos",
+  "north",
+  "sat",
+  "bz_mean_30",
+  "bz_mean_60",
+  "bz_mean_180",
+  "bz_min_60",
+  "bz_min_180",
+  "by_mean_60",
+  "bt_mean_60",
+  "b_mean_60",
+  "v_mean_30",
+  "v_mean_180",
+  "v_max_180",
+  "n_mean_30",
+  "n_mean_180",
+  "t_mean_60",
+  "pdyn_mean_30",
+  "pdyn_mean_180",
+  "pdyn_max_180",
+  "newell_mean_30",
+  "newell_mean_60",
+  "newell_mean_180",
+  "newell_mean_360",
+  "newell_max_180",
+  "bs_int_180",
+  "south_frac_60",
+  "sw_valid_frac_60",
+  "kp_last",
+  "kp_max_24h",
+  "kp_mean_24h",
+  "dst_last",
+  "dst_min_24h",
+  "dst_change_3h",
+  "f107_prev",
+  "f107_81d",
+  "cme_max_speed_96h",
+  "cme_hours_since",
+  "cme_enlil_dt_h",
+  "doy_sin",
+  "doy_cos",
+  "ut_sin",
+  "ut_cos"
+ ],
+ "caveats": [
+  "Aurora colour is a physics-derived estimate from predicted flux and mean energy; there is no ground truth.",
+  "Live Kp (SWPC estimate) and Dst (Kyoto quick-look) are provisional; training used definitive values (sensitivity: reports/inference_checks.md).",
+  "Live solar wind is from one L1 spacecraft, shifted with a flat delay; training used OMNI.",
+  "Kp/Dst forecasts for days 2-3 have about zero storm skill.",
+  "Extreme storms are underpredicted (G5 bias about -0.24 dex)."
+ ],
+ "sha256": {
+  "eval/flux_B_eavg_lgb.txt": "5b7c01f8ac3a9e8a0bd00178b7fdeb4eca7f54eaac3619894ceee38bcbefa126",
+  "eval/flux_B_flux_cqr.json": "f1f2cffbbc05f1ff7ae4f057ca95491398f995166821b76ece5ee18b71da89f5",
+  "eval/flux_B_flux_cqr_hi.txt": "fd1978d854c025dfef6702a98585be43d4b2233192375d255677aca4bdf9d447",
+  "eval/flux_B_flux_cqr_lo.txt": "5a871776275604e7c5ae8992509e6d9a72b719cfd5ff8bd7a3fefea948d76299",
+  "eval/flux_B_flux_lgb.txt": "236fd4dc38997f9d795c2f1b3a9e46faabb6e24e2330d48d7f34ab4c6bc338c0",
+  "eval/kpdst_dst_1h_cqr.json": "9e11bf08020786442f21d75d660e3f28a670425b6f59d2b925a40de0e587ea46",
+  "eval/kpdst_dst_1h_cqr_hi.txt": "52d9cf3c6f65b3b7c3f68f3cbca9fbc235eb8d2ff59269658f4a04a640070838",
+  "eval/kpdst_dst_1h_cqr_lo.txt": "91c1a0fdce709ead60af7f84debae0fa35d16c161ba1b965a136687a27b88a6a",
+  "eval/kpdst_dst_1h_lgb.txt": "b6fa0552dca8c4b75b8649ac144a523667479a106ae08264a4b3ee4c6122b8f2",
+  "eval/kpdst_dst_min_d1_cqr.json": "bd3fb85fdd90e8ef98dd27823e77b4a5e136b259ea3eadacbfe9805177dd93d1",
+  "eval/kpdst_dst_min_d1_cqr_hi.txt": "aaf8cf1a642422c48ac03ea2aa61d086449419a46aa386f00499c7d8c8929a2d",
+  "eval/kpdst_dst_min_d1_cqr_lo.txt": "4f674e56d4d00433265311ea044e5c4c832a114284292394e5fd377cfb80aa7d",
+  "eval/kpdst_dst_min_d1_lgb.txt": "0872444e32ede48850790616b3f6cee58627640da9c191a6776f70c2c9dbd02b",
+  "eval/kpdst_dst_min_d2_cqr.json": "5c12c97539a206352ce367ab55246734e6ff81f331286b247a56bb682acbb68a",
+  "eval/kpdst_dst_min_d2_cqr_hi.txt": "9fb44fbc4121fa49fec16792e8dea5b1edcd260dde7b69f4abccedd692398e8e",
+  "eval/kpdst_dst_min_d2_cqr_lo.txt": "37d8bb85890bb0714b50f00d1a9c9dac5fe676798580ce5617816574be796b56",
+  "eval/kpdst_dst_min_d2_lgb.txt": "b97d0cc047017bef2e2cc6b1de84bf7bb79546468df91444a24e59e5c0f58d4f",
+  "eval/kpdst_dst_min_d3_cqr.json": "bbc56cb917a5e8ee784aafe6a44e4f247924485196f4baaa8ebed60169cee42d",
+  "eval/kpdst_dst_min_d3_cqr_hi.txt": "1bd6daa0050fe24adaad50b517718ae2dce134d37ed25d9309a4dfc028f475a3",
+  "eval/kpdst_dst_min_d3_cqr_lo.txt": "d13fab606370e176b942f2e7abe513e6719154dfb1f132148038f5a0f81bbe81",
+  "eval/kpdst_dst_min_d3_lgb.txt": "8b52d617a9f8f5f96a88b9bfbafdc74fdb868609563e60c916c53847ad65d43c",
+  "eval/kpdst_kp_1h_cqr.json": "968eb545a0dd83b0ef32f742880fee5ef809bfb8e1630b11aa4020f18108ee3b",
+  "eval/kpdst_kp_1h_cqr_hi.txt": "6de2a2fe7ed3f202ede57fc114d1526270e13956b016616981f5d2154f58ad97",
+  "eval/kpdst_kp_1h_cqr_lo.txt": "27d10766499735c847fb20a2b7fcd714e07725e0e664eef1bfdf00b86bd1d1e1",
+  "eval/kpdst_kp_1h_lgb.txt": "ff0a08346f837811d183c3e232e968525cac205b3fc222d79f914c817732998a",
+  "eval/kpdst_kp_max_d1_cqr.json": "d06c95296c70ba95796f07b6bff6b668d910886170d2d84b0065888acbb094b9",
+  "eval/kpdst_kp_max_d1_cqr_hi.txt": "658e0aad363dd351cb0be20f22fc4470581548c36dd44fc0432bdb1ebb50f72b",
+  "eval/kpdst_kp_max_d1_cqr_lo.txt": "6515b66309e0f83506eedf99d73eb291155d8872011d498a992d197a2b6831f2",
+  "eval/kpdst_kp_max_d1_lgb.txt": "16f2c60233197c99d7d3d2f9f7c404d56c97100cfa55ae69fe88eb2425fbbb71",
+  "eval/kpdst_kp_max_d2_cqr.json": "3b508deec1a4cd1c2f64438d247c59fbad3bffe958682a2a0b88ef4be6821ffa",
+  "eval/kpdst_kp_max_d2_cqr_hi.txt": "dd664e89f56776fc239094ab83010c7bf8e6eea0eb95be82eee1b6080686ea60",
+  "eval/kpdst_kp_max_d2_cqr_lo.txt": "27c1e80df6c19364f9eae2f68746f682fc1d1a1988306c52590ddf2a8e8e1b98",
+  "eval/kpdst_kp_max_d2_lgb.txt": "59df9fc12ea18116ff20cd50ed453cf3a8c78915a9f7806abc887d608e46d4ee",
+  "eval/kpdst_kp_max_d3_cqr.json": "fd70cb51bd73b455269de68ef38b54384f0aba02b0e83ce69a2ed758ebf8f0d6",
+  "eval/kpdst_kp_max_d3_cqr_hi.txt": "803f52fdd4522b9df33b165ce1268830456e08bd58dd17863f711b9f41a2458d",
+  "eval/kpdst_kp_max_d3_cqr_lo.txt": "5cd429da4f560938751c34de829e0b9969695b408de6bc5f7aa9276212655734",
+  "eval/kpdst_kp_max_d3_lgb.txt": "cbecca850fd652ab0c24d5d9226b76da0c5ea6937a50c16139312ed6ab40260b"
+ }
+}

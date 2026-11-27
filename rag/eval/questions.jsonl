@@ -1,0 +1,50 @@
+{"q": "What is the Kp index?", "route": "general", "expect_docs": ["swpc_glossary"], "expect_tool": null}
+{"q": "What does the Dst index measure?", "route": "general", "expect_docs": ["swpc_glossary"], "expect_tool": null}
+{"q": "What is the auroral oval?", "route": "general", "expect_docs": ["swpc_glossary"], "expect_tool": null}
+{"q": "What is a substorm?", "route": "general", "expect_docs": ["swpc_glossary"], "expect_tool": null}
+{"q": "What is a coronal hole?", "route": "general", "expect_docs": ["swpc_glossary"], "expect_tool": null}
+{"q": "What is the interplanetary magnetic field?", "route": "general", "expect_docs": ["swpc_glossary"], "expect_tool": null}
+{"q": "What is a coronal mass ejection?", "route": "general", "expect_docs": ["swpc_glossary"], "expect_tool": null}
+{"q": "What is the L1 point and why are solar wind monitors there?", "route": "general", "expect_docs": ["swpc_glossary"], "expect_tool": null}
+{"q": "What is a bow shock?", "route": "general", "expect_docs": ["swpc_glossary"], "expect_tool": null}
+{"q": "What is a sudden storm commencement?", "route": "general", "expect_docs": ["swpc_glossary"], "expect_tool": null}
+{"q": "Define the K index.", "route": "general", "expect_docs": ["swpc_glossary"], "expect_tool": null}
+{"q": "What is the solar wind made of and how fast is it?", "route": "general", "expect_docs": ["swpc_glossary"], "expect_tool": null}
+{"q": "What does a G3 storm mean for aurora visibility?", "route": "general", "expect_docs": ["swpc_scales:"], "expect_tool": null}
+{"q": "How far south can the aurora be seen during a G5 storm?", "route": "general", "expect_docs": ["swpc_scales:"], "expect_tool": null}
+{"q": "What Kp value corresponds to a G1 geomagnetic storm?", "route": "general", "expect_docs": ["swpc_scales:"], "expect_tool": null}
+{"q": "How often do severe G4 storms happen in a solar cycle?", "route": "general", "expect_docs": ["swpc_scales:"], "expect_tool": null}
+{"q": "What are the NOAA space weather scales?", "route": "general", "expect_docs": ["swpc_scales:"], "expect_tool": null}
+{"q": "What effects can a G2 storm have on power systems?", "route": "general", "expect_docs": ["swpc_scales:"], "expect_tool": null}
+{"q": "What is the greatest expected Kp in the SWPC 3-day forecast?", "route": "general", "expect_docs": ["swpc_3day"], "expect_tool": null}
+{"q": "What does the latest SWPC forecast discussion say about solar activity?", "route": "general", "expect_docs": ["swpc_discussion"], "expect_tool": null}
+{"q": "Which active region produced the full halo CMEs on 8 May 2024?", "route": "general", "expect_docs": ["donki"], "expect_tool": null}
+{"q": "What flare was associated with the CME on 9 May 2024 around 09:24 UTC?", "route": "general", "expect_docs": ["donki"], "expect_tool": null}
+{"q": "Describe the CME of 9 October 2024 associated with the X1.8 flare.", "route": "general", "expect_docs": ["donki"], "expect_tool": null}
+{"q": "Was there a CME with the X9.3 flare on 6 September 2017?", "route": "general", "expect_docs": ["donki"], "expect_tool": null}
+{"q": "How accurate is the aurora boundary forecast in big storms?", "route": "project", "expect_docs": ["evaluation_07", "model_card_notes", "model_card"], "expect_tool": null}
+{"q": "What are the main limitations of this model?", "route": "project", "expect_docs": ["model_card_notes", "evaluation_07", "model_card"], "expect_tool": null}
+{"q": "Why is the predicted aurora colour only an estimate?", "route": "project", "expect_docs": ["model_card_notes", "model_card"], "expect_tool": null}
+{"q": "How does your model compare with OVATION Prime?", "route": "project", "expect_docs": ["evaluation_07", "model_card_notes", "model_card"], "expect_tool": null}
+{"q": "Does the model underpredict extreme storms?", "route": "project", "expect_docs": ["model_card_notes", "evaluation_07", "model_card"], "expect_tool": null}
+{"q": "How well do the prediction intervals cover the observations?", "route": "project", "expect_docs": ["evaluation_07", "model_card_notes", "model_card"], "expect_tool": null}
+{"q": "How much do provisional Kp and Dst values change the forecast?", "route": "project", "expect_docs": ["inference_checks", "model_card_notes", "model_card"], "expect_tool": null}
+{"q": "How important are the CME features in the model?", "route": "project", "expect_docs": ["inference_checks", "model_card_notes", "model_card"], "expect_tool": null}
+{"q": "What satellite data was the model trained on?", "route": "project", "expect_docs": ["model_card_notes", "readme", "model_card"], "expect_tool": null}
+{"q": "How much skill do the Kp forecasts for days 2 and 3 have?", "route": "project", "expect_docs": ["model_card_notes", "evaluation_07", "model_card"], "expect_tool": null}
+{"q": "What happened with the May 2024 storm data in training?", "route": "project", "expect_docs": ["model_card_notes", "model_card"], "expect_tool": null}
+{"q": "What is the error of the model in quiet conditions?", "route": "project", "expect_docs": ["evaluation_07", "model_card_notes", "model_card"], "expect_tool": null}
+{"q": "Which features drift between solar cycle 24 and 25?", "route": "project", "expect_docs": ["evaluation_07", "model_card"], "expect_tool": null}
+{"q": "How reliable is the forecast during a G5 storm?", "route": "project", "expect_docs": ["evaluation_07", "model_card_notes", "model_card"], "expect_tool": null}
+{"q": "What is the Kp right now?", "route": null, "expect_docs": [], "expect_tool": "get_current_forecast"}
+{"q": "Can I see the aurora in Tromso tonight?", "route": null, "expect_docs": [], "expect_tool": "get_current_forecast"}
+{"q": "Is there a geomagnetic storm expected in the next 24 hours?", "route": null, "expect_docs": [], "expect_tool": "get_current_forecast"}
+{"q": "What is the solar wind speed and Bz at the moment?", "route": null, "expect_docs": [], "expect_tool": "get_current_forecast"}
+{"q": "Will the aurora be visible from Edinburgh right now?", "route": null, "expect_docs": [], "expect_tool": "get_current_forecast"}
+{"q": "What is the forecast maximum Kp for the next three days?", "route": null, "expect_docs": [], "expect_tool": "get_current_forecast"}
+{"q": "How far south does the aurora reach right now over North America?", "route": null, "expect_docs": [], "expect_tool": "get_current_forecast"}
+{"q": "What is the current Dst value?", "route": null, "expect_docs": [], "expect_tool": "get_current_forecast"}
+{"q": "Have conditions like today's led to big storms in the past?", "route": null, "expect_docs": [], "expect_tool": "find_analog_storms"}
+{"q": "Find past storms that started from conditions similar to now.", "route": null, "expect_docs": [], "expect_tool": "find_analog_storms"}
+{"q": "What happened historically after solar wind conditions like the current ones?", "route": null, "expect_docs": [], "expect_tool": "find_analog_storms"}
+{"q": "Show me analog storms for the present situation.", "route": null, "expect_docs": [], "expect_tool": "find_analog_storms"}

@@ -1,8 +1,8 @@
 // MOCK DATA: a synthetic auroral oval for building and testing the globe before the API
 // (Phase 8) and the models (Phase 4) exist. Nothing here is a forecast. The oval is a
 // hand-made parametric shape in a centered-dipole frame whose size grows with a made-up Kp
-// time series. Replace with ApiSource once the FastAPI service runs.
-import type { Conditions, DataSource, KpForecastPoint, OvalCell, OvalGrid } from '../lib/types'
+// time series. Used only when VITE_API_URL is not set; the UI then shows a MOCK DATA badge.
+import type { Conditions, DataSource, Frame, FrameId, KpForecastPoint, OvalCell, OvalGrid } from '../lib/types'
 import { subsolarPoint } from '../lib/geo'
 
 const DEG = Math.PI / 180
@@ -80,6 +80,7 @@ export class MockSource implements DataSource {
     const now = new Date()
     return {
       time: now.toISOString(),
+      windowMin: 30,
       bzGsmNt: -6.2,
       byGsmNt: 3.1,
       btNt: 9.4,
@@ -88,20 +89,34 @@ export class MockSource implements DataSource {
       kp: mockKp(0),
       dstNt: -38,
       spacecraft: 'MOCK',
+      propagationDelayMin: 45,
       age: { observedAt: new Date(now.getTime() - 90_000).toISOString(), ageSeconds: 90, source: 'mock' },
     }
   }
 
   async kpForecast(): Promise<KpForecastPoint[]> {
-    const pts: KpForecastPoint[] = []
-    for (let h = 0; h <= 72; h += 3) {
-      const [lo, hi] = mockKpBand(h)
-      pts.push({ time: new Date(this.t0.getTime() + h * 3600_000).toISOString(), horizonH: h, kp: mockKp(h), kpLo: lo, kpHi: hi })
+    const at = (h: number) => new Date(this.t0.getTime() + h * 3600_000).toISOString()
+    const pt = (h0: number, h1: number, kind: KpForecastPoint['kind']): KpForecastPoint => {
+      let hMax = h0
+      for (let h = h0; h < Math.max(h0 + 1, h1); h++) if (mockKp(h) > mockKp(hMax)) hMax = h
+      const [lo, hi] = mockKpBand(hMax)
+      const k = mockKp(hMax)
+      return kind === 'observed'
+        ? { time: at(h0), end: at(h1), horizonH: 0, kind, kp: k, kpLo: k, kpHi: k }
+        : { time: at(h0), end: at(h1), horizonH: h1, kind, kp: k, kpLo: lo, kpHi: hi }
     }
-    return pts
+    return [pt(0, 3, 'observed'), pt(0, 1, 'hour'), pt(0, 24, 'day_max'), pt(24, 48, 'day_max'), pt(48, 72, 'day_max')]
   }
 
-  async oval(horizonH: number): Promise<OvalGrid> {
+  async frames(): Promise<Frame[]> {
+    return [
+      { id: 'now', validAt: this.t0.toISOString() },
+      { id: 'lead', validAt: new Date(this.t0.getTime() + 45 * 60_000).toISOString() },
+    ]
+  }
+
+  async oval(frame: FrameId): Promise<OvalGrid> {
+    const horizonH = frame === 'lead' ? 0.75 : 0
     const t = new Date(this.t0.getTime() + horizonH * 3600_000)
     const kp = mockKp(horizonH)
     const [lo, hi] = mockKpBand(horizonH)
@@ -117,9 +132,11 @@ export class MockSource implements DataSource {
     })
     return {
       time: t.toISOString(),
-      horizonH,
+      frame,
       cells,
       boundary,
+      boundaryNote: 'MOCK: synthetic oval, not a forecast.',
+      kpLevel: 'mock',
       age: { observedAt: this.t0.toISOString(), ageSeconds: Math.round((Date.now() - this.t0.getTime()) / 1000), source: 'mock' },
       isMock: true,
     }

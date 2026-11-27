@@ -96,3 +96,77 @@ def weighted_spearman(a, b, w=None) -> float:
         cov
         / np.sqrt(np.average((ra - ma) ** 2, weights=ww) * np.average((rb - mb) ** 2, weights=ww))
     )
+
+
+# --------------------------------------------------------------------------------------
+# Minimal analog storm library (chatbot tool `find_analog_storms`)
+# --------------------------------------------------------------------------------------
+ANALOG_FEATURES = [
+    "bz_mean_6h",
+    "bz_min_6h",
+    "newell_mean_6h",
+    "newell_mean_24h",
+    "v_mean_6h",
+    "n_mean_6h",
+    "pdyn_max_24h",
+    "b_max_24h",
+    "kp_max_24h",
+    "dst_last",
+]  # pre-onset conditions the live system has (hourly solar wind <= 24 h, Kp, Dst)
+STORM_COLS = [
+    "start",
+    "end",
+    "duration_h",
+    "peak_kp",
+    "min_dst_nt",
+    "g_level",
+    "dst_class",
+    "cycle",
+]
+
+
+@dataclass
+class AnalogLibrary:
+    """Past storms described by the conditions at their onset hour.
+
+    For each storm in the catalog, the vector is `ANALOG_FEATURES` at issue time = storm start
+    (hours that ended at or before the start, so nothing from the storm itself beyond the onset
+    hour). Features are standardised with the library's mean and std; similarity is Euclidean
+    distance in that space. Storms with any missing feature are left out.
+    """
+
+    storms: pd.DataFrame  # STORM_COLS + ANALOG_FEATURES
+    mean: pd.Series
+    std: pd.Series
+
+    @classmethod
+    def build(cls, catalog: pd.DataFrame, hourly: pd.DataFrame) -> AnalogLibrary:
+        """`catalog`: storm catalog (notebook 02); `hourly`: Kp/Dst feature table with `time`."""
+        h = hourly.set_index("time")[ANALOG_FEATURES]
+        x = h.reindex(pd.DatetimeIndex(catalog["start"])).reset_index(drop=True)
+        s = pd.concat([catalog[STORM_COLS].reset_index(drop=True), x], axis=1).dropna(
+            subset=ANALOG_FEATURES
+        )
+        s = s.reset_index(drop=True)
+        return cls(storms=s, mean=s[ANALOG_FEATURES].mean(), std=s[ANALOG_FEATURES].std())
+
+    def query(self, conditions: dict, k: int = 5) -> pd.DataFrame:
+        """The `k` storms whose onset conditions are closest to `conditions` (feature -> value;
+        missing features are ignored in the distance). Adds `distance` and `n_features`."""
+        use = [c for c in ANALOG_FEATURES if conditions.get(c) is not None]
+        if not use:
+            raise ValueError("no analog features given")
+        q = (pd.Series({c: float(conditions[c]) for c in use}) - self.mean[use]) / self.std[use]
+        z = (self.storms[use] - self.mean[use]) / self.std[use]
+        d = np.sqrt(((z - q) ** 2).sum(axis=1) / len(use))
+        out = self.storms.assign(distance=d, n_features=len(use))
+        return out.nsmallest(k, "distance").reset_index(drop=True)
+
+    def save(self, path) -> None:
+        """Parquet with the storms; mean/std are recomputed on load (same rows)."""
+        self.storms.to_parquet(path, index=False)
+
+    @classmethod
+    def load(cls, path) -> AnalogLibrary:
+        s = pd.read_parquet(path)
+        return cls(storms=s, mean=s[ANALOG_FEATURES].mean(), std=s[ANALOG_FEATURES].std())

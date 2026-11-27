@@ -7,12 +7,13 @@ else
   PY := .venv/bin/python
 endif
 
-NOTEBOOKS := $(sort $(wildcard notebooks/[0-9][0-9]_*.py))
+# only the executed .ipynb files are in git (2026-11-27); the jupytext .py pairs are local
+NOTEBOOK_IPYNB = $(filter-out %.kpdst.ipynb,$(wildcard notebooks/[0-9][0-9]_*.ipynb))
 
-.PHONY: help lock setup check-sources data notebooks train api web test lint clean
+.PHONY: help lock setup check-sources data notebook-sources notebooks train api poller poller-once deploy-manifest web test lint clean
 
 help:
-	@echo "setup check-sources data notebooks train api web test lint clean"
+	@echo "setup check-sources data notebooks train api poller poller-once deploy-manifest web test lint clean"
 
 setup:
 	uv venv --python 3.11 .venv
@@ -30,8 +31,14 @@ check-sources:
 data:
 	$(PY) -m aurora.io download --all
 
-notebooks:
-	@for nb in $(NOTEBOOKS); do \
+notebook-sources:  ## recreate a missing notebooks/NN_name.py from its .ipynb
+	@for ipynb in $(NOTEBOOK_IPYNB); do \
+	  test -f $${ipynb%.ipynb}.py || $(PY) -m jupytext --to py:percent --opt cell_metadata_filter=-papermill,-execution $$ipynb || exit 1; \
+	done
+
+notebooks: notebook-sources
+	@# the shell glob (sorted) sees .py files that notebook-sources has just created
+	@for nb in notebooks/[0-9][0-9]_*.py; do \
 	  echo "== $$nb"; \
 	  $(PY) -m jupytext --to ipynb $$nb || exit 1; \
 	  $(PY) -m papermill -k aurora $${nb%.py}.ipynb $${nb%.py}.ipynb --cwd notebooks || exit 1; \
@@ -40,8 +47,17 @@ notebooks:
 train:
 	$(PY) -m aurora.models train --all
 
-api:
+api:  ## FastAPI; reads data/live/snapshot.json written by the poller
 	$(PY) -m uvicorn api.main:app --reload --port 8000
+
+poller:  ## the single live-feed poller (one process only)
+	$(PY) -m api.poller
+
+poller-once:
+	$(PY) -m api.poller --once
+
+deploy-manifest:  ## record which model files are served (models/deploy_manifest.json)
+	$(PY) scripts/make_deploy_manifest.py
 
 web:
 	cd web && npm run dev
