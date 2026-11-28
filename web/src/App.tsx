@@ -19,6 +19,7 @@ const source: DataSource = DATA_URL
     : new MockSource()
 const RENDERING: Rendering = 'camera' // camera-like colors (the eye rendering stays in colorLut)
 const REFRESH_MS = 60_000 // the poller writes a new snapshot every minute
+const STALE_S = 3600 // badge says DELAYED when the newest solar wind is older than this
 
 export default function App() {
   const [lut, setLut] = useState<ColorLut | null>(null)
@@ -84,17 +85,20 @@ export default function App() {
     return `+${Math.round((new Date(cur.validAt).getTime() - new Date(now.validAt).getTime()) / 60000)} min`
   }, [frames, frame])
 
+  // the newest solar wind is normally minutes old; older means the updates have stopped or lag
+  const stale = (cond?.age.ageSeconds ?? 0) > STALE_S
+
   return (
     <div className="app">
       <header className="topbar">
-        <h1>Aurora Forecast</h1>
+        <h1>AuroraCast</h1>
         {source.isMock ? (
           <span className="badge mock" title={source.name}>
             MOCK DATA<span className="long">, not a forecast</span>
           </span>
         ) : (
-          <span className="badge live" title={`${source.name}: ${cond?.age.source ?? ''}`}>
-            LIVE<span className="long"> · solar wind {age(cond?.age.ageSeconds ?? null)}</span>
+          <span className={`badge ${stale ? 'stale' : 'live'}`} title={`${source.name}: ${cond?.age.source ?? ''}`}>
+            {stale ? 'DELAYED' : 'LIVE'}<span className="long"> · solar wind {age(cond?.age.ageSeconds ?? null)}</span>
           </span>
         )}
         <button className="toggle" onClick={() => setPanelOpen((o) => !o)} aria-expanded={panelOpen}>
@@ -120,8 +124,8 @@ export default function App() {
           <div className="where-mobile">
             <WhereToLookPanel s={summary} frameLabel={frameLabel} />
           </div>
-          <ForecastPanel pts={kp} frames={frames} frame={frame} setFrame={setFrame} time={time} />
           <ObserverPanel a={answer} />
+          <ForecastPanel pts={kp} frames={frames} frame={frame} setFrame={setFrame} time={time} />
           <ConditionsPanel c={cond} />
           {(source.chat || source.isMock) && <ChatPanel source={source} />}
         </aside>

@@ -50,7 +50,9 @@ export class ApiSource implements DataSource {
     if (!this.staticFiles) return `${this.base}${path}`
     const file = STATIC_FILES[path]
     if (!file) throw new Error(`${path}: not in the static forecast files`)
-    return `${this.base}/${file}`
+    // GitHub's raw file server caches for 5 min; a per-minute query key gets a new upload
+    // within a minute while still letting the CDN share one copy per minute between visitors
+    return `${this.base}/${file}?m=${Math.floor(Date.now() / 60_000)}`
   }
 
   private async get<T>(path: string): Promise<T> {

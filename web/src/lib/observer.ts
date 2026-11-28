@@ -21,17 +21,28 @@ export interface ObserverAnswer {
   /** Brightest aurora above the horizon whether or not it reaches the naked-eye threshold, so a
    * "not visible" answer can say how faint it is. `r` is eye-weighted (630 nm x 0.3). */
   inView: { r: number; red: boolean; el: number; direction: string; distanceKm: number } | null
+  /** Predicted color (camera rendering, normalized to full brightness) of the aurora the answer
+   * is about: the visible one if any, else the brightest in view. Physics-derived estimate. */
+  swatch: [number, number, number] | null
+  /** whether that color comes from the red 630 nm line (else green 557.7 nm) */
+  swatchRed: boolean | null
+}
+
+/** Scale an RGB color so its brightest channel is 1 (hue only, for a swatch). */
+function normalize(rgb: [number, number, number]): [number, number, number] {
+  const m = Math.max(...rgb)
+  return m > 0 ? [rgb[0] / m, rgb[1] / m, rgb[2] / m] : rgb
 }
 
 export function observe(lat: number, lon: number, time: Date, oval: OvalGrid, lut: ColorLut): ObserverAnswer {
   const sun = sunElevationDeg(time, lat, lon)
   const darkness = sun < -12 ? 'dark' : sun < -6 ? 'twilight' : 'daylight'
-  let best: { score: number; el: number; brg: number; r5577: number; d: number; red: boolean } | null = null
-  let top: { r: number; red: boolean; el: number; brg: number; d: number } | null = null
+  let best: { score: number; el: number; brg: number; r5577: number; d: number; red: boolean; rgb: [number, number, number] } | null = null
+  let top: { r: number; red: boolean; el: number; brg: number; d: number; rgb: [number, number, number] } | null = null
   for (const c of oval.cells) {
     const d = distanceKm(lat, lon, c.lat, c.lon)
     if (d > 2000) continue
-    const { i5577, i6300 } = lookup(lut, c.eavgKev, c.efluxMwM2, 'camera')
+    const { rgb, i5577, i6300 } = lookup(lut, c.eavgKev, c.efluxMwM2, 'camera')
     // green base at ~110 km, red top at ~250 km: whichever is seen higher above the horizon
     const elG = elevationDeg(110, d)
     const elR = elevationDeg(250, d)
@@ -41,14 +52,16 @@ export function observe(lat: number, lon: number, time: Date, oval: OvalGrid, lu
     ]
     for (const k of candidates) {
       if (k.el < MIN_ELEV_DEG) continue
-      if (!top || k.r > top.r) top = { r: k.r, red: k.red, el: k.el, brg: bearingDeg(lat, lon, c.lat, c.lon), d }
+      if (!top || k.r > top.r) top = { r: k.r, red: k.red, el: k.el, brg: bearingDeg(lat, lon, c.lat, c.lon), d, rgb }
       if (k.r < VISIBLE_5577_R) continue
       const score = Math.log10(k.r) + k.el / 30
-      if (!best || score > best.score) best = { score, el: k.el, brg: bearingDeg(lat, lon, c.lat, c.lon), r5577: k.r, d, red: k.red }
+      if (!best || score > best.score) best = { score, el: k.el, brg: bearingDeg(lat, lon, c.lat, c.lon), r5577: k.r, d, red: k.red, rgb }
     }
   }
   const inView = top ? { r: top.r, red: top.red, el: top.el, direction: compass(top.brg), distanceKm: top.d } : null
-  const base = { lat, lon, sunElevDeg: sun, darkness, inView } as const
+  const pick = best ?? top
+  const swatch = pick ? normalize(pick.rgb) : null
+  const base = { lat, lon, sunElevDeg: sun, darkness, inView, swatch, swatchRed: pick ? pick.red : null } as const
   if (!best || darkness === 'daylight') {
     return {
       ...base,

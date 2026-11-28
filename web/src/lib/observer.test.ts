@@ -38,6 +38,15 @@ describe('observe', () => {
     expect(a.inView?.r).toBeCloseTo(2000)
   })
 
+  it('gives the predicted color as a full-brightness swatch', () => {
+    const faint = observe(70, 0, night, oval(0.1), lut)
+    expect(faint.swatch).toEqual([0, 1, 0]) // the LUT's green, scaled to full brightness
+    expect(faint.swatchRed).toBe(false)
+    const none = observe(70, 0, night, { cells: [] } as unknown as OvalGrid, lut)
+    expect(none.swatch).toBeNull()
+    expect(none.swatchRed).toBeNull()
+  })
+
   it('has nothing in view when there is no aurora', () => {
     const a = observe(70, 0, night, { cells: [] } as unknown as OvalGrid, lut)
     expect(a.inView).toBeNull()

@@ -187,38 +187,85 @@ export function WhereToLookPanel({ s, frameLabel }: { s: Summary | null; frameLa
   )
 }
 
+// Brightness meter range (eye-weighted rayleigh, log scale) and the naked-eye threshold mark
+const METER_MIN_R = 10
+const METER_MAX_R = 30_000
+const meterPos = (r: number) =>
+  Math.min(1, Math.max(0, Math.log10(r / METER_MIN_R) / Math.log10(METER_MAX_R / METER_MIN_R)))
+
+function fmtR(r: number): string {
+  return r >= 1000 ? `${(r / 1000).toFixed(1)} kR` : `${Math.round(r)} R`
+}
+
+/** Headline, sub-line and status class for an observer answer. */
+function observerHeadline(a: ObserverAnswer): { title: string; sub: string; tone: string } {
+  if (a.darkness === 'daylight') return { title: 'Not visible', sub: 'The sun is up here', tone: 'off' }
+  if (a.verdict !== 'not visible') {
+    const where = a.verdict === 'overhead' ? 'overhead' : a.verdict === 'high' ? 'high in the sky' : 'low on the horizon'
+    return {
+      title: 'Likely visible',
+      sub: `Look ${a.direction ?? ''}, ${where} (${a.elevationDeg!.toFixed(0)}° up)`,
+      tone: a.verdict === 'low on horizon' ? 'low' : 'yes',
+    }
+  }
+  if (a.inView) return { title: 'Camera only', sub: `Too faint for the eye; aim ${a.inView.direction}, ${a.inView.el.toFixed(0)}° up`, tone: 'faint' }
+  return { title: 'Not visible', sub: 'No predicted aurora above the horizon', tone: 'off' }
+}
+
 export function ObserverPanel({ a }: { a: ObserverAnswer | null }) {
+  if (!a) {
+    return (
+      <section className="card observer-card">
+        <h2>Observer</h2>
+        <p className="obs-empty">
+          <span className="obs-pin" aria-hidden="true">◎</span>
+          Click anywhere on the globe to check whether aurora is likely visible there.
+        </p>
+      </section>
+    )
+  }
+  const h = observerHeadline(a)
+  const r = a.darkness === 'daylight' ? null : (a.brightestR ?? a.inView?.r ?? null)
+  const red = a.swatchRed ?? false
+  const sw = a.swatch && a.darkness !== 'daylight' ? `rgb(${a.swatch.map((c) => Math.round(c * 255)).join(',')})` : null
   return (
-    <section className="card">
+    <section className={`card observer-card tone-${h.tone}`} key={`${a.lat},${a.lon}`}>
       <h2>Observer</h2>
-      {!a ? (
-        <p className="meta">Click anywhere on the globe to check whether aurora is likely visible there.</p>
-      ) : (
-        <>
-          <p className="obs-loc">
-            {Math.abs(a.lat).toFixed(1)}°{a.lat >= 0 ? 'N' : 'S'}, {Math.abs(a.lon).toFixed(1)}°{a.lon >= 0 ? 'E' : 'W'} · sun{' '}
-            {a.sunElevDeg.toFixed(0)}° ({a.darkness})
-          </p>
-          <p className={`verdict v-${a.verdict.replace(/ /g, '-')}`}>
-            {a.verdict === 'not visible'
-              ? 'Aurora unlikely'
-              : `Likely visible: ${a.verdict}${a.direction ? `, look ${a.direction}` : ''}`}
-          </p>
-          {a.verdict === 'not visible' && a.darkness !== 'daylight' && a.inView && (
-            <p className="meta">
-              Brightest in view: ~{Math.round(a.inView.r)} R {a.inView.red ? 'red 630 nm (eye-weighted)' : 'green 557.7 nm'},{' '}
-              {Math.round(a.inView.distanceKm)} km {a.inView.direction}, {a.inView.el.toFixed(0)}° up
-            </p>
-          )}
-          {a.elevationDeg !== null && (
-            <p className="meta">
-              Elevation ~{a.elevationDeg.toFixed(0)}° · brightest in view ~{(a.brightestR! / 1000).toFixed(1)} kR · {Math.round(a.distanceKm!)} km
-              away
-            </p>
-          )}
-          <p className="meta">{a.colorNote}</p>
-        </>
+      <div className="obs-hero">
+        <div
+          className={`obs-swatch${sw ? '' : ' none'}`}
+          style={sw ? { background: sw, boxShadow: `0 0 18px 2px ${sw}` } : undefined}
+          aria-hidden="true"
+        />
+        <div>
+          <div className="obs-title">{h.title}</div>
+          <div className="obs-sub">{h.sub}</div>
+        </div>
+      </div>
+
+      {r !== null && (
+        <div className="obs-meter" title="Predicted brightness of the brightest aurora in view (eye-weighted)">
+          <div className="obs-meter-bar">
+            <div className="obs-meter-fill" style={{ width: `${meterPos(r) * 100}%`, background: sw ?? undefined }} />
+            <div className="obs-meter-mark" style={{ left: `${meterPos(VISIBLE_5577_R) * 100}%` }} />
+          </div>
+          <div className="obs-meter-labels">
+            <span>camera only</span>
+            <span>naked eye ({fmtR(VISIBLE_5577_R)})</span>
+          </div>
+          <div className="obs-meter-value">
+            Brightest in view ~{fmtR(r)}
+            {sw && <> · {red ? 'red (630 nm)' : 'green (557.7 nm)'}</>}
+          </div>
+        </div>
       )}
+
+      <p className="obs-loc">
+        {Math.abs(a.lat).toFixed(1)}°{a.lat >= 0 ? 'N' : 'S'}, {Math.abs(a.lon).toFixed(1)}°{a.lon >= 0 ? 'E' : 'W'} · sun{' '}
+        {a.sunElevDeg.toFixed(0)}° ({a.darkness})
+      </p>
+      <p className="meta">{a.colorNote}</p>
+      <p className="meta fine">Brightness and color are physics-derived estimates from the predicted electron flux; there is no ground truth.</p>
     </section>
   )
 }
