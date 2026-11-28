@@ -1,17 +1,23 @@
-# Forecast update on GitHub Actions: one poller cycle (api/poller.py --once) builds the live
-# snapshot from SWPC/DONKI/GFZ feeds with the deployed models (models/, hash-checked).
-# Test stage: runs on demand or when this file changes, and keeps the snapshot as a run artifact.
-# The schedule and publishing step come once this works.
+# Live forecast without a server: every 15 min one poller cycle (api/poller.py --once) builds the
+# snapshot from the SWPC/DONKI/GFZ feeds with the deployed models (models/, hash-checked), and
+# api/export.py writes the API's responses as static JSON files. They are force-pushed as a single
+# commit to the `live-data` branch; the web page (Vercel) reads them with
+#   VITE_DATA_URL=https://raw.githubusercontent.com/<owner>/<repo>/live-data
+# If a cycle fails, nothing is published and the page keeps showing the previous forecast.
+# GitHub may start scheduled runs late at busy times, and disables the schedule after 60 days
+# without repository activity (re-enable it in the Actions tab).
 name: forecast
 
 on:
+  schedule:
+    - cron: "*/15 * * * *"
   workflow_dispatch:
   push:
     branches: [main]
     paths: [".github/workflows/forecast.yml", "src/**", "api/**", "models/**", "requirements.txt"]
 
 permissions:
-  contents: read
+  contents: write  # push the live-data branch
 
 concurrency:
   group: forecast
@@ -42,6 +48,26 @@ jobs:
           NASA_API_KEY: ${{ secrets.NASA_API_KEY }}  # optional; DEMO_KEY without it
         run: python -m api.poller --once --out live/snapshot.json
 
+      - name: Export static files
+        run: python -m api.export --snapshot live/snapshot.json --out site
+
+      - name: Publish to the live-data branch
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cd site
+          cat > README.md <<'EOF'
+          Live aurora forecast files, rewritten every ~15 min by .github/workflows/forecast.yml
+          on the main branch (one commit, force-pushed). Aurora colour is a physics-derived
+          estimate; there is no ground truth.
+          EOF
+          git init -q -b live-data
+          git add -A
+          git -c user.name="github-actions[bot]" \
+              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit -q -m "commit message"
+          git push -q -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" live-data
+
       - name: Summary
         if: always()
         run: |
@@ -50,10 +76,10 @@ jobs:
           p = pathlib.Path("live/snapshot.json")
           lines = []
           if not p.exists():
-              lines.append("No snapshot written.")
+              lines.append("No snapshot written: nothing published.")
           else:
               s = json.loads(p.read_text())
-              lines += [f"Snapshot generated at {s['generated_at']} ({p.stat().st_size / 1e6:.2f} MB)", "",
+              lines += [f"Snapshot generated at {s['generated_at']}", "",
                         "| frame | valid at | cells |", "|---|---|---|"]
               lines += [f"| {k} | {v['valid_at']} | {len(v['cells'])} |" for k, v in s["ovals"].items()]
               lines += ["", "| feed | ok | error |", "|---|---|---|"]
@@ -64,11 +90,3 @@ jobs:
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
               f.write(text + "\n")
           EOF
-
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: snapshot
-          path: live/snapshot.json
-          if-no-files-found: warn
-          retention-days: 3

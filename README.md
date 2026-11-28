@@ -56,7 +56,8 @@ SWPC / GFZ / DONKI ──► poller (one process, every 60 s) ──► data/liv
   Every response carries the data age.
 - **`web/`** (Vite + React + react-three-fiber) shows the globe, aurora edge, Kp chart,
   observer check and chat.
-  - It uses the API when `VITE_API_URL` is set.
+  - It reads static forecast files when `VITE_DATA_URL` is set, else the API when
+    `VITE_API_URL` is set.
   - Otherwise it shows a labelled synthetic mock.
 - **`rag/`** is the chatbot:
   - sentence-transformers (all-MiniLM-L6-v2) embeddings in ChromaDB;
@@ -109,6 +110,15 @@ make web                   # terminal 3: http://localhost:5173 (VITE_API_URL=htt
   (PyPI, PyTorch, npm, Hugging Face). The image has not been built on the development machine
   (Docker was not running); the same layout was tested locally by serving a `VITE_API_URL=/`
   build of the page from FastAPI.
+- **Free hosting without a server (no chat):** Vercel for the page + GitHub Actions for the
+  forecast. `.github/workflows/forecast.yml` runs one poller cycle every 15 min
+  (`python -m api.poller --once`), writes the API's responses as static JSON files
+  (`python -m api.export`, same code as the API) and force-pushes them as one commit to the
+  `live-data` branch. The page reads them when built with
+  `VITE_DATA_URL=https://raw.githubusercontent.com/ismail-farooq/AuroraCast/live-data`;
+  the chat panel is hidden in this mode. Updates come every 15-30 min instead of every
+  minute (GitHub may start scheduled runs late). `NASA_API_KEY` can be added as a repository
+  secret for DONKI. GitHub disables the schedule after 60 days without repository activity.
 
 ## Reproducing the models
 

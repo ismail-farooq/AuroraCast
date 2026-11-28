@@ -1,4 +1,6 @@
-// Live data from the FastAPI service (api/main.py). Base URL from VITE_API_URL.
+// Live data from the FastAPI service (api/main.py, base URL from VITE_API_URL), or the same
+// responses as static JSON files (api/export.py, published by GitHub Actions; base URL from
+// VITE_DATA_URL). Static mode has no chat.
 import type { ChatReply, ChatTurn, Conditions, DataSource, Frame, FrameId, KpForecastPoint, OvalCell, OvalGrid } from './types'
 
 interface ApiAge {
@@ -18,24 +20,54 @@ interface ApiPoint {
   hi: number
 }
 
+/** API path -> static file name (same mapping as api/export.py FILES). */
+export const STATIC_FILES: Record<string, string> = {
+  '/api/health': 'health.json',
+  '/api/conditions': 'conditions.json',
+  '/api/forecast/kp': 'forecast_kp.json',
+  '/api/forecast/dst': 'forecast_dst.json',
+  '/api/oval?frame=now': 'oval_now.json',
+  '/api/oval?frame=lead': 'oval_lead.json',
+  '/api/sources': 'sources.json',
+  '/api/model': 'model.json',
+}
+
 export class ApiSource implements DataSource {
   isMock = false
   name: string
+  chat?: (message: string, history: ChatTurn[]) => Promise<ChatReply>
   private base: string
-  constructor(base: string) {
+  private staticFiles: boolean
+  constructor(base: string, opts: { staticFiles?: boolean } = {}) {
     this.base = base.replace(/\/$/, '')
-    this.name = `API ${this.base}`
+    this.staticFiles = opts.staticFiles ?? false
+    this.name = this.staticFiles ? `static forecast files ${this.base}` : `API ${this.base}`
+    if (!this.staticFiles) this.chat = (message, history) => this.postChat(message, history)
+  }
+
+  /** URL for an API path; in static mode the published file for it. */
+  url(path: string): string {
+    if (!this.staticFiles) return `${this.base}${path}`
+    const file = STATIC_FILES[path]
+    if (!file) throw new Error(`${path}: not in the static forecast files`)
+    return `${this.base}/${file}`
   }
 
   private async get<T>(path: string): Promise<T> {
-    const r = await fetch(`${this.base}${path}`)
+    const r = await fetch(this.url(path))
     if (!r.ok) throw new Error(`${path}: HTTP ${r.status} ${await r.text()}`)
     return (await r.json()) as T
   }
 
+  /** Static files carry the age at export time: recompute it from observedAt. */
+  private age(a: ApiAge): ApiAge {
+    if (!this.staticFiles || !a.observedAt) return { observedAt: a.observedAt, ageSeconds: a.ageSeconds, source: a.source }
+    return { observedAt: a.observedAt, ageSeconds: (Date.now() - Date.parse(a.observedAt)) / 1000, source: a.source }
+  }
+
   async conditions(): Promise<Conditions> {
     const c = await this.get<Conditions & { age: ApiAge }>('/api/conditions')
-    return { ...c, age: { observedAt: c.age.observedAt, ageSeconds: c.age.ageSeconds, source: c.age.source } }
+    return { ...c, age: this.age(c.age) }
   }
 
   async kpForecast(): Promise<KpForecastPoint[]> {
@@ -91,12 +123,12 @@ export class ApiSource implements DataSource {
       boundary: o.boundary.filter((b) => b.lat !== null).map((b) => ({ lon: b.lon, lat: b.lat as number, latLo: b.latLo, latHi: b.latHi })),
       boundaryNote: o.boundaryDefinition,
       kpLevel: o.kpLevel,
-      age: o.age,
+      age: this.age(o.age),
       isMock: false,
     }
   }
 
-  async chat(message: string, history: ChatTurn[]): Promise<ChatReply> {
+  private async postChat(message: string, history: ChatTurn[]): Promise<ChatReply> {
     const r = await fetch(`${this.base}/api/chat`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

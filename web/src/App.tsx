@@ -10,7 +10,13 @@ import { MockSource } from './mock/mockSource'
 import './App.css'
 
 const API_URL: string | undefined = import.meta.env.VITE_API_URL
-const source: DataSource = API_URL ? new ApiSource(API_URL) : new MockSource()
+// static forecast files published by GitHub Actions (api/export.py); no server, no chat
+const DATA_URL: string | undefined = import.meta.env.VITE_DATA_URL
+const source: DataSource = DATA_URL
+  ? new ApiSource(DATA_URL, { staticFiles: true })
+  : API_URL
+    ? new ApiSource(API_URL)
+    : new MockSource()
 const RENDERING: Rendering = 'camera' // camera-like colors (the eye rendering stays in colorLut)
 const REFRESH_MS = 60_000 // the poller writes a new snapshot every minute
 
@@ -117,7 +123,7 @@ export default function App() {
           <ForecastPanel pts={kp} frames={frames} frame={frame} setFrame={setFrame} time={time} />
           <ObserverPanel a={answer} />
           <ConditionsPanel c={cond} />
-          <ChatPanel source={source} />
+          {(source.chat || source.isMock) && <ChatPanel source={source} />}
         </aside>
       )}
     </div>
