@@ -50,3 +50,18 @@ export function lookup(
   const sc = (m: number[][]) => m[a0][b0] * w00 + m[a1][b0] * w10 + m[a0][b1] * w01 + m[a1][b1] * w11
   return { rgb: [ch(0), ch(1), ch(2)], i5577: sc(lut.i5577), i6300: sc(lut.i6300) }
 }
+
+/** sRGB of the 630.0 nm oxygen red line (approximate, full brightness): the swatch when only the
+ * red upper part of the aurora is in view. */
+export const RED_630_RGB: [number, number, number] = [1, 0.25, 0.1]
+
+/** Scale an RGB color (0-1) so its brightest channel is 1: the hue only, for a color swatch. */
+export function fullBrightness(rgb: [number, number, number]): [number, number, number] {
+  const m = Math.max(...rgb)
+  return m > 0 ? [rgb[0] / m, rgb[1] / m, rgb[2] / m] : rgb
+}
+
+/** CSS rgb() string for an RGB color (0-1). */
+export function cssRgb(rgb: [number, number, number]): string {
+  return `rgb(${rgb.map((c) => Math.round(c * 255)).join(',')})`
+}

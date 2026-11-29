@@ -2,7 +2,7 @@
 // aurora in darkness, grouped into distinct spots, each with the nearest well-known viewing
 // place. Uses the same brightness model and naked-eye threshold as the observer.
 import type { OvalGrid } from './types'
-import { type ColorLut, lookup } from './colorLut'
+import { type ColorLut, RED_630_RGB, fullBrightness, lookup } from './colorLut'
 import { VISIBLE_5577_R } from './observer'
 import { compass, bearingDeg, distanceKm, sunElevationDeg } from './geo'
 
@@ -57,6 +57,8 @@ export interface Spot {
   /** same, at the top of the 90% flux interval */
   rHi: number
   red: boolean
+  /** predicted color (camera rendering) at full brightness; physics-derived estimate */
+  rgb: [number, number, number]
   place: { name: string; distanceKm: number; direction: string }
 }
 
@@ -110,6 +112,7 @@ export function summarize(oval: OvalGrid, lut: ColorLut, time: Date): Summary {
       r: d.r,
       rHi: eye(lut, d.c.eavgKev, d.c.efluxHi ?? d.c.efluxMwM2).r,
       red: d.red,
+      rgb: d.red ? RED_630_RGB : fullBrightness(lookup(lut, d.c.eavgKev, d.c.efluxMwM2, 'camera').rgb),
       place: nearestPlace(d.c.lat, d.c.lon),
     })
   }

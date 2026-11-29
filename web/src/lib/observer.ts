@@ -1,7 +1,7 @@
 // Observer-mode answer computed in the browser from the oval grid. In Phase 8 the API's
 // /visibility endpoint (same geometry, src/aurora/color.py) replaces this.
 import type { OvalGrid } from './types'
-import { type ColorLut, lookup } from './colorLut'
+import { type ColorLut, RED_630_RGB, fullBrightness, lookup } from './colorLut'
 import { bearingDeg, compass, distanceKm, elevationDeg, sunElevationDeg } from './geo'
 
 export const VISIBLE_5577_R = 1000 // about the naked-eye threshold for green aurora (assumption)
@@ -28,11 +28,6 @@ export interface ObserverAnswer {
   swatchRed: boolean | null
 }
 
-/** Scale an RGB color so its brightest channel is 1 (hue only, for a swatch). */
-function normalize(rgb: [number, number, number]): [number, number, number] {
-  const m = Math.max(...rgb)
-  return m > 0 ? [rgb[0] / m, rgb[1] / m, rgb[2] / m] : rgb
-}
 
 export function observe(lat: number, lon: number, time: Date, oval: OvalGrid, lut: ColorLut): ObserverAnswer {
   const sun = sunElevationDeg(time, lat, lon)
@@ -60,7 +55,8 @@ export function observe(lat: number, lon: number, time: Date, oval: OvalGrid, lu
   }
   const inView = top ? { r: top.r, red: top.red, el: top.el, direction: compass(top.brg), distanceKm: top.d } : null
   const pick = best ?? top
-  const swatch = pick ? normalize(pick.rgb) : null
+  // red top only in view: show the 630 nm red, not the whole column's camera mix
+  const swatch = pick ? (pick.red ? RED_630_RGB : fullBrightness(pick.rgb)) : null
   const base = { lat, lon, sunElevDeg: sun, darkness, inView, swatch, swatchRed: pick ? pick.red : null } as const
   if (!best || darkness === 'daylight') {
     return {

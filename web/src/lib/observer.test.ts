@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { ColorLut } from './colorLut'
+import { type ColorLut, RED_630_RGB } from './colorLut'
 import { observe } from './observer'
 import type { OvalGrid } from './types'
 
@@ -45,6 +45,13 @@ describe('observe', () => {
     const none = observe(70, 0, night, { cells: [] } as unknown as OvalGrid, lut)
     expect(none.swatch).toBeNull()
     expect(none.swatchRed).toBeNull()
+  })
+
+  it('shows the 630 nm red when the red line is what is in view', () => {
+    const redLut: ColorLut = { ...lut, i5577: lut.i5577.map((row) => row.map(() => 0)), i6300: lut.i5577 }
+    const a = observe(70, 0, night, oval(0.1), redLut)
+    expect(a.swatchRed).toBe(true)
+    expect(a.swatch).toEqual(RED_630_RGB)
   })
 
   it('has nothing in view when there is no aurora', () => {

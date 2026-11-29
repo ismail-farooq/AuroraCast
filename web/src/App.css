@@ -496,3 +496,43 @@ input[type='range'] {
 .chat-log a {
   color: #9fd3ff;
 }
+
+/* ---- predicted aurora color as a pill (physics-derived estimate) */
+.color-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 8px 1px 5px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--chip);
+  background: color-mix(in srgb, var(--chip) 16%, transparent);
+  border: 1px solid color-mix(in srgb, var(--chip) 55%, transparent);
+  vertical-align: 1px;
+}
+.color-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--chip);
+  box-shadow: 0 0 6px 1px var(--chip);
+}
+.color-chip.big {
+  font-size: 16px;
+  padding: 4px 12px 4px 8px;
+  gap: 8px;
+}
+.color-chip.big .color-dot {
+  width: 14px;
+  height: 14px;
+  box-shadow: 0 0 10px 2px var(--chip);
+}
+.color-nm {
+  font-weight: 500;
+  font-size: 12px;
+  opacity: 0.85;
+}
+.obs-color {
+  margin-top: 8px;
+}

@@ -29,6 +29,7 @@ describe('summarize', () => {
     expect(s.spots).toHaveLength(2) // the two cells near Tromsø merge into one spot
     expect(s.spots[0].r).toBeCloseTo(2000)
     expect(s.spots[0].place.name).toBe('Tromsø, Norway')
+    expect(Math.max(...s.spots[0].rgb)).toBeCloseTo(1) // color swatch at full brightness
   })
 
   it('flags faint aurora, the upper interval and brighter sunlit aurora', () => {

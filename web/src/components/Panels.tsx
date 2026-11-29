@@ -1,5 +1,6 @@
-import { type FormEvent, useState } from 'react'
+import { type CSSProperties, type FormEvent, useState } from 'react'
 import type { ChatReply, ChatTurn, Conditions, DataSource, Frame, FrameId, KpForecastPoint } from '../lib/types'
+import { cssRgb } from '../lib/colorLut'
 import { type ObserverAnswer, VISIBLE_5577_R } from '../lib/observer'
 import type { Summary } from '../lib/summary'
 
@@ -137,6 +138,17 @@ export function ForecastPanel(props: { pts: KpForecastPoint[]; frames: Frame[]; 
   )
 }
 
+/** The predicted aurora color as a colored pill: glowing dot + line name. */
+function ColorChip({ rgb, red, big = false }: { rgb: [number, number, number]; red: boolean; big?: boolean }) {
+  return (
+    <span className={`color-chip${big ? ' big' : ''}`} style={{ '--chip': cssRgb(rgb) } as CSSProperties}>
+      <span className="color-dot" />
+      {red ? 'Red' : 'Green'}
+      {big && <span className="color-nm">{red ? '630 nm' : '557.7 nm'}</span>}
+    </span>
+  )
+}
+
 export function WhereToLookPanel({ s, frameLabel }: { s: Summary | null; frameLabel: string }) {
   const kR = (r: number) => (r >= 1000 ? `${(r / 1000).toFixed(1)} kR` : `${Math.round(r / 10) * 10} R`)
   const ll = (lat: number, lon: number) =>
@@ -156,7 +168,7 @@ export function WhereToLookPanel({ s, frameLabel }: { s: Summary | null; frameLa
           <ol className="spots">
             {s.spots.map((p) => (
               <li key={`${p.lat},${p.lon}`}>
-                <strong>{ll(p.lat, p.lon)}</strong> · ~{kR(p.r)} {p.red ? 'red' : 'green'}
+                <strong>{ll(p.lat, p.lon)}</strong> · ~{kR(p.r)} <ColorChip rgb={p.rgb} red={p.red} />
                 {p.r < VISIBLE_5577_R && p.rHi >= VISIBLE_5577_R && ' (up to ' + kR(p.rHi) + ')'}
                 <br />
                 <span className="meta">
@@ -227,7 +239,7 @@ export function ObserverPanel({ a }: { a: ObserverAnswer | null }) {
   const h = observerHeadline(a)
   const r = a.darkness === 'daylight' ? null : (a.brightestR ?? a.inView?.r ?? null)
   const red = a.swatchRed ?? false
-  const sw = a.swatch && a.darkness !== 'daylight' ? `rgb(${a.swatch.map((c) => Math.round(c * 255)).join(',')})` : null
+  const sw = a.swatch && a.darkness !== 'daylight' ? cssRgb(a.swatch) : null
   return (
     <section className={`card observer-card tone-${h.tone}`} key={`${a.lat},${a.lon}`}>
       <h2>Observer</h2>
@@ -240,6 +252,11 @@ export function ObserverPanel({ a }: { a: ObserverAnswer | null }) {
         <div>
           <div className="obs-title">{h.title}</div>
           <div className="obs-sub">{h.sub}</div>
+          {a.swatch && a.darkness !== 'daylight' && (
+            <div className="obs-color">
+              <ColorChip rgb={a.swatch} red={red} big />
+            </div>
+          )}
         </div>
       </div>
 
@@ -255,7 +272,6 @@ export function ObserverPanel({ a }: { a: ObserverAnswer | null }) {
           </div>
           <div className="obs-meter-value">
             Brightest in view ~{fmtR(r)}
-            {sw && <> · {red ? 'red (630 nm)' : 'green (557.7 nm)'}</>}
           </div>
         </div>
       )}
