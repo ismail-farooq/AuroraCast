@@ -183,6 +183,46 @@ including the optional chatbot steps.
 *The chatbot running locally. It called the live forecast tool and answered from the model's
 current Kp forecast and aurora edge.*
 
+## Experiment tracking with MLflow
+
+Every training run was logged with [MLflow](https://mlflow.org/): its settings (parameters),
+its scores on the test data (metrics) and how long it took. The log is one SQLite file,
+[`mlflow/mlflow.db`](mlflow/mlflow.db), with 33 runs. Most of them are in the experiment
+`aurora-gate2` (the other experiments hold short test runs).
+
+**All runs.** Each row is one training run: the 8 Kp/Dst models (seconds to about a minute
+each) and the aurora models (1 to 3 hours each). The Kp/Dst models were trained more than once,
+for example after the 72-hour input was removed.
+
+![MLflow runs table for the aurora-gate2 experiment](docs/mlflow-runs.png)
+
+**One run in detail.** The deployed aurora model (`flux_B_flux`): it ran for 2.7 hours on
+3,753,203 training rows and used 1,999 boosting rounds. The metrics are filtered here to the
+error on all satellites, for the three methods trained in the same run: the climatology
+baseline (0.760), LightGBM (0.575) and the MLP neural network (0.612). The run logged 98
+metrics in total.
+
+![MLflow run page for flux_B_flux with metrics and parameters](docs/mlflow-run.png)
+
+**Comparing runs.** The chart view puts the same metric side by side for every aurora run
+(split A and split B, including reruns). LightGBM has the lowest error in every run.
+
+![MLflow chart comparing climatology, LightGBM and MLP error across the aurora runs](docs/mlflow-compare.png)
+
+These scores come from the training notebook's own test check. The final numbers in
+[Training results](#training-results) come from notebook 07, which scores a different sample of
+the same test period (every 10-second measurement at 50° and above, where OVATION is also
+defined, instead of one per minute), so they differ slightly (0.606 instead of 0.575 for
+split B).
+
+To open it yourself (after the setup steps below):
+
+```bash
+mlflow ui --backend-store-uri sqlite:///mlflow/mlflow.db
+```
+
+Then open http://localhost:5000 and choose **Model training** at the top left.
+
 ## How to download and run it
 
 The trained models are included in the repository, so nothing has to be trained to run the site
