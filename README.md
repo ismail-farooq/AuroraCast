@@ -155,7 +155,7 @@ GitHub without running anything.
 | **Nearest-neighbor search** | Finds past storms that started under conditions most like today's | `src/aurora/analogs.py` (`AnalogLibrary`), `models/analog_library.parquet` |
 | **Evaluation** | Weighted error (RMSE, MAE), event skill scores (TSS, HSS), precision-recall, interval coverage, and the error of the aurora's edge latitude by storm level | `src/aurora/models.py`, `src/aurora/oval.py`, notebook 07, `reports/evaluation_07.md` |
 | **Explainability** | SHAP values show which inputs drive the predictions, plus a look at the worst misses | notebook 07 |
-| **Experiment tracking** | Every training run is logged with its settings and scores | MLflow (`mlruns/`) |
+| **Experiment tracking** | Every training run is logged with its settings and scores | MLflow (`mlflow/mlflow.db`) |
 | **Deployment** | The trained models run on live data every 15 minutes and the results are shown on the website | `api/poller.py`, `src/aurora/serve.py`, `api/export.py`, `.github/workflows/forecast.yml`, `web/` |
 
 ## Chatbot (RAG) – local only
