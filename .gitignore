@@ -27,7 +27,7 @@ models/*
 !models/.gitkeep
 !models/*.dvc
 !models/*.json
-mlruns/
+# mlruns/ is tracked: the MLflow run log (SQLite, mlruns/mlflow.db), user decision 2026-12-06
 scripts/
 mlartifacts/
 rag/chroma/
