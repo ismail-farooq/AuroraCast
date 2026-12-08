@@ -1,8 +1,7 @@
-"""Models, baselines, metrics and conformal intervals (notebook 04, serving).
+"""the models, baselines, error metrics and uncertainty intervals (nb 04 + live serving).
 
-DMSP rule (CLAUDE.md 2026-11-25): every DMSP fit passes `sample_weight=weight` and every DMSP
-metric is weighted. The helpers here take an optional weight array and use it everywhere
-(metrics, quantiles, conformal scores). Kp/Dst rows are hourly and unweighted (w = None).
+all the DMSP stuff has to be weighted (training and metrics) so most functions here take
+an optional weight array w. kp/dst rows are hourly and dont need weights (w = None).
 """
 
 from __future__ import annotations
@@ -18,14 +17,15 @@ from aurora.cleaning import weighted_quantile
 
 
 # --------------------------------------------------------------------------------------
-# Metrics
+# metrics
 # --------------------------------------------------------------------------------------
 def _w(w: np.ndarray | pd.Series | None, n: int) -> np.ndarray:
+    """weights as an array, or all 1s if there arent any"""
     return np.ones(n) if w is None else np.asarray(w, dtype=float)
 
 
 def regression_metrics(y, pred, w=None) -> dict[str, float]:
-    """Weighted RMSE, MAE, bias (pred - y) and R^2. NaN targets/predictions are skipped."""
+    """weighted rmse, mae, bias and r2. skips NaNs"""
     y, p = np.asarray(y, dtype=float), np.asarray(pred, dtype=float)
     w = _w(w, len(y))
     ok = np.isfinite(y) & np.isfinite(p) & np.isfinite(w) & (w > 0)
@@ -45,10 +45,9 @@ def regression_metrics(y, pred, w=None) -> dict[str, float]:
 
 
 def event_metrics(event, score, threshold: float, w=None) -> dict[str, float]:
-    """Weighted skill for a binary event predicted as score >= threshold.
+    """yes/no scores for an event (eg flux >= 1), counting score >= threshold as a yes.
 
-    TSS = POD - POFD; HSS (Heidke) from the weighted contingency table; PR-AUC = weighted
-    average precision of the continuous score; plus POD, FAR and event rate.
+    gives POD, FAR, TSS, HSS, PR-AUC and how often the event happens. all weighted.
     """
     o = np.asarray(event, dtype=bool)
     s = np.asarray(score, dtype=float)
@@ -77,7 +76,7 @@ def event_metrics(event, score, threshold: float, w=None) -> dict[str, float]:
 
 
 def average_precision(event, score, w=None) -> float:
-    """Weighted average precision (area under the precision-recall curve, step-wise)."""
+    """weighted area under the precision-recall curve"""
     o = np.asarray(event, dtype=bool)
     s = np.asarray(score, dtype=float)
     w = _w(w, len(o))
@@ -87,7 +86,7 @@ def average_precision(event, score, w=None) -> float:
     o, s, w = o[idx], s[idx], w[idx]
     tp = np.cumsum(w * o)
     fp = np.cumsum(w * ~o)
-    # evaluate at the last index of each distinct score (ties form one threshold)
+    # tied scores count as one threshold
     last = np.r_[np.flatnonzero(np.diff(s) != 0), len(s) - 1]
     tp, fp = tp[last], fp[last]
     prec = tp / (tp + fp)
@@ -96,7 +95,7 @@ def average_precision(event, score, w=None) -> float:
 
 
 def interval_coverage(y, lo, hi, w=None) -> dict[str, float]:
-    """Weighted share of y inside [lo, hi] and mean interval width."""
+    """how often y lands inside [lo, hi] (weighted) and how wide the intervals are on average"""
     y, lo, hi = (np.asarray(a, dtype=float) for a in (y, lo, hi))
     w = _w(w, len(y))
     ok = np.isfinite(y) & np.isfinite(lo) & np.isfinite(hi) & (w > 0)
@@ -111,16 +110,15 @@ def interval_coverage(y, lo, hi, w=None) -> dict[str, float]:
 
 
 # --------------------------------------------------------------------------------------
-# Baselines
+# baselines
 # --------------------------------------------------------------------------------------
 KP_BINS = [-0.01, 1, 2, 3, 4, 5, 6, 7, 10]
 
 
 @dataclass
 class Climatology:
-    """Kp-binned statistical oval (Hardy et al. 1985 style): weighted mean of the target per
-    |MLat| (1 deg), MLT (1 h) and Kp bin, from training rows only. Empty cells fall back to the
-    (MLat, MLT) mean, then the global mean."""
+    """simple baseline - average flux for each mlat, mlt and kp bin (like hardy 1985).
+    if a bin is empty it uses the mlat/mlt average, and if thats empty too the overall mean"""
 
     target: str = "log_eflux"
     table: pd.Series = field(default_factory=pd.Series)
@@ -129,6 +127,7 @@ class Climatology:
 
     @staticmethod
     def _keys(df: pd.DataFrame) -> pd.DataFrame:
+        """which mlat/mlt/kp bin each row goes in"""
         mlt = np.mod(np.degrees(np.arctan2(df["mlt_sin"], df["mlt_cos"])) / 15.0, 24)
         return pd.DataFrame(
             {
@@ -139,6 +138,7 @@ class Climatology:
         )
 
     def fit(self, df: pd.DataFrame, w=None) -> Climatology:
+        """works out the bin averages from the training rows"""
         k = self._keys(df)
         y = df[self.target].to_numpy(dtype=float)
         ww = _w(w, len(df))
@@ -153,6 +153,7 @@ class Climatology:
         return self
 
     def predict(self, df: pd.DataFrame) -> np.ndarray:
+        """looks up the average for each row's bin"""
         k = self._keys(df)
         p = self.table.reindex(pd.MultiIndex.from_frame(k)).to_numpy()
         c = self.coarse.reindex(pd.MultiIndex.from_frame(k[["mb", "tb"]])).to_numpy()
@@ -161,7 +162,7 @@ class Climatology:
 
 
 # --------------------------------------------------------------------------------------
-# LightGBM with grouped CV and conformalized quantile regression
+# lightgbm, cross validation and the CQR intervals
 # --------------------------------------------------------------------------------------
 LGB_PARAMS = {
     "objective": "regression",
@@ -187,8 +188,9 @@ def lgb_grouped_cv(
     max_rounds: int = 2000,
     categorical: list[str] | None = None,
 ) -> dict:
-    """GroupKFold CV with early stopping. Returns best rounds per fold, the median, and the
-    weighted out-of-fold metrics (rows of one group never appear in both train and validation)."""
+    """cross validation where a whole group (eg one satellite pass) stays in one fold.
+    uses early stopping. returns the best number of rounds for each fold, the median,
+    and the out of fold metrics"""
     import lightgbm as lgb
     from sklearn.model_selection import GroupKFold
 
@@ -216,7 +218,7 @@ def lgb_grouped_cv(
 
 
 def lgb_fit(X, y, w=None, rounds: int = 500, params: dict | None = None, categorical=None):
-    """Fit one LightGBM booster with sample weights."""
+    """trains one lightgbm model with weights"""
     import lightgbm as lgb
 
     params = {**LGB_PARAMS, **(params or {})}
@@ -226,11 +228,11 @@ def lgb_fit(X, y, w=None, rounds: int = 500, params: dict | None = None, categor
 
 @dataclass
 class CQR:
-    """Conformalized quantile regression (Romano et al. 2019), split conformal, weighted.
+    """90% prediction intervals using CQR (romano 2019).
 
-    Lower/upper LightGBM quantile models are fit on the fit block; the conformity score
-    E = max(lo - y, y - hi) is computed on the (later, time-ordered) calibration block and its
-    weighted (1 - alpha) quantile q widens both ends: [lo - q, hi + q].
+    train a low and high quantile model, then on a later calibration period check how far
+    the real values fall outside. q = the 90th percentile of that, and the final
+    interval is [lo - q, hi + q].
     """
 
     alpha: float = 0.1
@@ -239,6 +241,7 @@ class CQR:
     q: float = float("nan")
 
     def fit(self, X, y, w=None, rounds: int = 500, categorical=None) -> CQR:
+        """trains the low and high quantile models"""
         self.lo_model = lgb_fit(X, y, w, rounds, {"objective": "quantile", "alpha": self.alpha / 2},
                                 categorical)  # fmt: skip
         self.hi_model = lgb_fit(X, y, w, rounds, {"objective": "quantile", "alpha": 1 - self.alpha / 2},
@@ -246,6 +249,7 @@ class CQR:
         return self
 
     def raw(self, X) -> tuple[np.ndarray, np.ndarray]:
+        """low/high predictions before calibration (swapped if they cross)"""
         lo, hi = self.lo_model.predict(X), self.hi_model.predict(X)
         return np.minimum(lo, hi), np.maximum(lo, hi)
 
@@ -253,10 +257,9 @@ class CQR:
     group_info: pd.DataFrame | None = None
 
     def calibrate(self, X, y, w=None, groups=None, n_groups: int = 0, min_n: int = 500) -> CQR:
-        """Pooled q, and with `groups` (integer levels 0..n_groups-1, e.g. `kp_level`) one q per
-        level (Mondrian / group-conditional conformal). A level with fewer than `min_n`
-        calibration rows is pooled with the adjacent lower levels (then higher ones) until it
-        has `min_n`; `group_info` lists the levels used for each q."""
+        """works out q on the calibration data. if groups is given (eg kp levels) it also
+        gets a separate q for each level. levels with under min_n rows borrow rows from
+        the levels next to them until theres enough"""
         lo, hi = self.raw(X)
         y = np.asarray(y, dtype=float)
         s = np.maximum(lo - y, y - hi)
@@ -280,8 +283,7 @@ class CQR:
         return self
 
     def save(self, prefix: str | Path) -> None:
-        """Write `<prefix>_lo.txt`, `<prefix>_hi.txt` (LightGBM boosters) and `<prefix>.json`
-        (alpha, pooled q, per-level q and the levels used)."""
+        """saves both models (_lo.txt, _hi.txt) and the q values (.json)"""
         p = Path(prefix)
         self.lo_model.save_model(str(p.with_name(p.name + "_lo.txt")))
         self.hi_model.save_model(str(p.with_name(p.name + "_hi.txt")))
@@ -293,7 +295,7 @@ class CQR:
 
     @classmethod
     def load(cls, prefix: str | Path) -> CQR:
-        """Inverse of `save`."""
+        """loads what save() wrote"""
         import lightgbm as lgb
 
         p = Path(prefix)
@@ -306,7 +308,7 @@ class CQR:
         return c
 
     def predict(self, X, groups=None) -> tuple[np.ndarray, np.ndarray]:
-        """Interval [lo - q, hi + q]; per-level q when `groups` is given and levels are fitted."""
+        """the final interval [lo - q, hi + q], using the per level q if groups are given"""
         lo, hi = self.raw(X)
         if groups is None or not self.q_groups:
             return lo - self.q, hi + self.q
@@ -314,20 +316,19 @@ class CQR:
         return lo - q, hi + q
 
 
-# Activity levels from the last completed 3-h Kp (available at serving time). Edges in Kp
-# units: 0-2+, 3- to 3+, 4- to 4+, G1 (5-..5+), G2 (6-..6+), G3+ (>= 7-).
+# activity levels from the last kp: 0-2+, 3s, 4s, G1, G2, G3 and up
 KP_LEVEL_EDGES = (8 / 3, 11 / 3, 14 / 3, 17 / 3, 20 / 3)
 KP_LEVEL_NAMES = ("Kp 0-2+", "Kp 3-3+", "Kp 4-4+", "G1", "G2", "G3+")
 
 
 def kp_level(kp) -> np.ndarray:
-    """Integer activity level 0..5 of Kp values (`KP_LEVEL_NAMES`); NaN Kp -> level 0."""
+    """kp -> activity level 0-5 (see KP_LEVEL_NAMES). NaN goes to 0"""
     k = np.nan_to_num(np.asarray(kp, dtype=float), nan=0.0)
     return np.searchsorted(np.array(KP_LEVEL_EDGES) - 1e-6, k, side="right")
 
 
 def conformal_quantile(scores, w=None, alpha: float = 0.1) -> float:
-    """Weighted split-conformal quantile: the (1 - alpha)(1 + 1/n) quantile of the scores."""
+    """the conformal q, basically the 90th percentile with a small fix for sample size"""
     s = np.asarray(scores, dtype=float)
     w = _w(w, len(s))
     ok = np.isfinite(s) & np.isfinite(w) & (w > 0)
@@ -337,7 +338,7 @@ def conformal_quantile(scores, w=None, alpha: float = 0.1) -> float:
 
 
 # --------------------------------------------------------------------------------------
-# Quiet-band check (CLAUDE.md 2026-11-25)
+# quiet band check
 # --------------------------------------------------------------------------------------
 QUIET_BAND = (45.0, 57.0)
 QUIET_FLOOR = 0.05  # mW m^-2
@@ -345,7 +346,7 @@ QUIET_HIGH = 1.0  # mW m^-2
 
 
 def quiet_mask(df: pd.DataFrame) -> np.ndarray:
-    """Quiet solar wind: Kp <= 2, 30-min mean Bz > -2 nT, 30-min mean V < 450 km/s."""
+    """True for quiet times: kp <= 2, bz > -2 nT and v < 450 km/s (30 min means)"""
     return (
         (df["kp_last"] <= 2.0) & (df["bz_mean_30"] > -2.0) & (df["v_mean_30"] < 450.0)
     ).to_numpy()
@@ -354,15 +355,11 @@ def quiet_mask(df: pd.DataFrame) -> np.ndarray:
 def quiet_band_check(
     obs_log: np.ndarray, pred_log: np.ndarray, w: np.ndarray, storm_only_pred_log: pd.Series
 ) -> dict:
-    """Pass/fail for the quiet-band criteria.
+    """checks the model doesnt predict aurora at 45-57 deg when its quiet. 3 tests:
 
-    obs_log / pred_log / w: quiet bins at 45-57 deg in covered (non-storm-only) cells, log10
-    flux. storm_only_pred_log: predicted log10 flux for quiet-time rows placed in storm-only
-    cells, indexed by cell (one value per row; the median per cell is tested).
-    (1) weighted median and p90 of predicted flux within a factor of 2 of observed (values
-        below 0.05 mW m^-2 raised to 0.05 first);
-    (2) weighted fraction predicted >= 1 mW m^-2 <= observed fraction + 1 percentage point;
-    (3) no storm-only cell with median predicted flux >= 0.3 mW m^-2.
+    1. predicted median and p90 within 2x of the real ones (anything under 0.05 counts as 0.05)
+    2. % of predictions >= 1 mW m^-2 no more than 1 point above the real %
+    3. no storm only cell with a median prediction >= 0.3 mW m^-2
     """
     o = np.maximum(10.0 ** np.asarray(obs_log, dtype=float), QUIET_FLOOR)
     p = np.maximum(10.0 ** np.asarray(pred_log, dtype=float), QUIET_FLOOR)
@@ -375,7 +372,7 @@ def quiet_band_check(
     fo = float(np.average(10.0 ** np.asarray(obs_log) >= QUIET_HIGH, weights=w))
     fp = float(np.average(10.0 ** np.asarray(pred_log) >= QUIET_HIGH, weights=w))
     res["obs_frac_ge1"], res["pred_frac_ge1"] = fo, fp
-    # the same statistics without the 0.05 floor (reported only; pass_1 uses the floor)
+    # same thing without the 0.05 floor, just for info
     o_raw, p_raw = (
         10.0 ** np.asarray(obs_log, dtype=float),
         10.0 ** np.asarray(pred_log, dtype=float),
@@ -403,22 +400,24 @@ def quiet_band_check(
 
 
 # --------------------------------------------------------------------------------------
-# Small neural networks (torch, CPU)
+# small neural nets (torch, cpu only)
 # --------------------------------------------------------------------------------------
 @dataclass
 class Standardizer:
-    """Column means/stds from training rows; NaN -> 0 after scaling, plus a missing flag."""
+    """scales columns using the training mean/std. NaNs become 0 and get a missing flag column"""
 
     mean: np.ndarray | None = None
     std: np.ndarray | None = None
 
     def fit(self, X: np.ndarray) -> Standardizer:
+        """gets the mean and std of each column"""
         self.mean = np.nanmean(X, axis=0)
         sd = np.nanstd(X, axis=0)
         self.std = np.where(sd > 0, sd, 1.0)
         return self
 
     def transform(self, X: np.ndarray) -> np.ndarray:
+        """scales X and adds the missing flags"""
         Z = (X - self.mean) / self.std
         miss = np.isnan(Z)
         return np.concatenate([np.nan_to_num(Z), miss.astype(float)], axis=1).astype("float32")
@@ -428,7 +427,7 @@ def train_mlp(
     X: np.ndarray, y: np.ndarray, w=None, hidden: tuple[int, ...] = (128, 64), epochs: int = 6,
     batch: int = 4096, lr: float = 2e-3, seed: int = 0,
 ):  # fmt: skip
-    """Weighted-MSE multilayer perceptron. Returns (predict function, Standardizer)."""
+    """trains a small MLP with weighted MSE loss. returns (predict function, scaler)"""
     import torch
 
     torch.manual_seed(seed)
@@ -453,6 +452,7 @@ def train_mlp(
     net.eval()
 
     def predict(Xn: np.ndarray) -> np.ndarray:
+        """predicts in chunks so it doesnt eat all the RAM"""
         with torch.no_grad():
             out = [net(torch.from_numpy(sc.transform(Xn[i : i + 200_000]))).squeeze(1).numpy()
                    for i in range(0, len(Xn), 200_000)]  # fmt: skip
@@ -462,8 +462,8 @@ def train_mlp(
 
 
 def sequences(frame: np.ndarray, ends: np.ndarray, length: int) -> np.ndarray:
-    """Windows frame[end - length + 1 : end + 1] for each row index in `ends` (rows before the
-    start are NaN). Shape (len(ends), length, n_cols)."""
+    """cuts out the last `length` rows before each index in ends, for the LSTM.
+    pads with NaN at the start. shape (len(ends), length, n_cols)"""
     pad = np.full((length - 1, frame.shape[1]), np.nan, dtype=frame.dtype)
     f = np.concatenate([pad, frame])
     idx = ends[:, None] + np.arange(length)[None, :]
@@ -474,11 +474,11 @@ def train_lstm(
     seq: np.ndarray, Y: np.ndarray, hidden: int = 64, epochs: int = 4, batch: int = 1024,
     lr: float = 2e-3, seed: int = 0,
 ):  # fmt: skip
-    """Multi-output LSTM regressor on (n, length, features) sequences; NaN targets are masked.
-
-    Inputs are standardised per feature (stats from training rows; NaN -> 0 plus missing flag).
-    Targets are standardised per column. Returns a predict function for new sequences.
+    """trains an LSTM that predicts all the targets at once from sequences
+    (n, length, features). NaN targets just get ignored in the loss.
+    returns a predict function
     """
+
     import torch
 
     torch.manual_seed(seed)
@@ -488,6 +488,7 @@ def train_lstm(
     ys = np.where(ys > 0, ys, 1.0)
 
     def enc(s: np.ndarray) -> torch.Tensor:
+        """scales a batch of sequences and makes it a tensor"""
         return torch.from_numpy(sc.transform(s.reshape(-1, k)).reshape(len(s), L, 2 * k))
 
     T = torch.from_numpy(((Y - ym) / ys).astype("float32"))
@@ -495,12 +496,16 @@ def train_lstm(
     T = torch.nan_to_num(T)
 
     class Net(torch.nn.Module):
+        """LSTM + a linear layer on the last step"""
+
         def __init__(self) -> None:
+            """sets up the layers"""
             super().__init__()
             self.lstm = torch.nn.LSTM(2 * k, hidden, batch_first=True)
             self.head = torch.nn.Linear(hidden, Y.shape[1])
 
         def forward(self, x: torch.Tensor) -> torch.Tensor:
+            """runs the LSTM and uses the last output"""
             o, _ = self.lstm(x)
             return self.head(o[:, -1])
 
@@ -518,6 +523,7 @@ def train_lstm(
     net.eval()
 
     def predict(s: np.ndarray) -> np.ndarray:
+        """predicts in chunks and undoes the target scaling"""
         with torch.no_grad():
             out = [net(enc(s[i : i + 20_000])).numpy() for i in range(0, len(s), 20_000)]
         return np.concatenate(out) * ys + ym

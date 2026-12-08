@@ -1,11 +1,11 @@
-"""Auroral oval tools: model maps on an MLat x MLT grid and equatorward boundaries.
+"""auroral oval helpers - predicting flux on a mlat x mlt grid and finding the oval's
+equatorward (bottom) edge.
 
-Boundary definition (used for observed DMSP passes and for model predictions along the same
-tracks, so the two are directly comparable): along one leg of a pass (poleward or equatorward
-half of a high-latitude crossing), the equatorward boundary is the lowest |AACGM MLat| at which
-electron energy flux is >= `threshold` for at least `min_run` consecutive 10-s bins. If the
-lowest bin of the leg is already in such a run, the boundary may lie below the data and the
-leg is flagged `censored`.
+how the edge is found: take one half of a satellite pass over the pole, and the boundary is
+the lowest |mlat| where flux stays >= threshold for at least min_run 10-s bins in a row.
+if that run already starts at the lowest point of the data we flag it as censored (the real
+edge could be further down). same method is used on real DMSP data and on model predictions
+so they can be compared fairly.
 """
 
 from __future__ import annotations
@@ -16,13 +16,13 @@ import pandas as pd
 from aurora import features as F
 
 BOUNDARY_THRESHOLD = 0.25  # mW m^-2
-BOUNDARY_MIN_RUN = 3  # consecutive 10-s bins
+BOUNDARY_MIN_RUN = 3  # 10-s bins in a row
 
 
 def grid_cells(
     mlat_edges: np.ndarray, mlt_edges: np.ndarray, north: bool = True
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Cell centres (signed MLat, MLT) of a grid, MLat-major: shape (n_mlat * n_mlt,)."""
+    """centre of each grid cell as flat arrays (mlat, mlt). mlat is negative for the south"""
     lat_c = (mlat_edges[:-1] + mlat_edges[1:]) / 2
     mlt_c = (mlt_edges[:-1] + mlt_edges[1:]) / 2
     la, lt = np.meshgrid(lat_c, mlt_c, indexing="ij")
@@ -39,9 +39,9 @@ def predict_grid(
     chunk: int = 1000,
     tl: pd.DataFrame | None = None,
 ) -> np.ndarray:
-    """log10 flux predicted by `model` at each time and grid point: shape (n_times, n_points).
-    Time-level features are built once for all times (or passed in as `tl`, one row per time);
-    the grid is expanded and predicted in chunks of times to bound memory."""
+    """runs the flux model on every grid point for every time, gives log10 flux
+    with shape (n_times, n_points). does it in chunks so it doesnt run out of memory.
+    you can pass the time features in as tl if you already have them"""
     if tl is None:
         tl = F.time_level_flux_features(inp, pd.DatetimeIndex(times))
     tl = tl.reset_index(drop=True)
@@ -58,8 +58,8 @@ def leg_boundary(
     threshold: float = BOUNDARY_THRESHOLD,
     min_run: int = BOUNDARY_MIN_RUN,
 ) -> tuple[float, bool]:
-    """Equatorward boundary (|MLat|) of one leg and whether it is censored at the leg's low
-    end. Bins are sorted by latitude; NaN flux breaks a run. Returns (nan, False) if no run."""
+    """finds the oval edge for one half pass. returns (edge |mlat|, censored or not).
+    NaN flux breaks the run. if theres no run at all you get (nan, False)"""
     order = np.argsort(abs_mlat)
     lat, f = np.asarray(abs_mlat, float)[order], np.asarray(flux, float)[order]
     above = np.nan_to_num(f, nan=-np.inf) >= threshold
@@ -79,13 +79,12 @@ def pass_boundaries(
     min_run: int = BOUNDARY_MIN_RUN,
     min_bins: int = 20,
 ) -> pd.DataFrame:
-    """Boundaries for every leg of every pass in `df` (columns pass_key, sat, time, mlat, mlt
-    and the flux column(s)). A pass is split at its highest |MLat| into two legs. Legs with
-    fewer than `min_bins` bins are skipped. With one flux column and one threshold, returns
-    pass_key, leg, sat, time and mlt at the boundary, hemi, boundary_mlat, censored,
-    leg_min_mlat. With several columns or thresholds, returns one row per (leg, source,
-    threshold) with the extra columns `source` and `threshold` (time/mlt taken at each
-    source's own boundary, or at the leg's lowest bin if there is none)."""
+    """oval edges for every pass in df. each pass gets split at its highest |mlat| into 2
+    halves, halves with under min_bins points get skipped.
+
+    one flux column + one threshold -> one row per half pass.
+    several columns/thresholds -> one row per (half pass, column, threshold), with extra
+    source and threshold columns."""
     cols = [flux_col] if isinstance(flux_col, str) else list(flux_col)
     ths = [threshold] if np.isscalar(threshold) else list(threshold)
     long = len(cols) > 1 or len(ths) > 1

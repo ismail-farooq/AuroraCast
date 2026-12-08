@@ -1,19 +1,16 @@
-"""Model features, shared by notebook 03/04 (training) and api/poller.py (serving).
+"""builds the model inputs (features). same code for training (nb 03/04) and the live
+poller so they always match.
 
-Live parity (CLAUDE.md, 2026-11-24): only inputs the live system has at serving time:
-solar wind at the bow-shock nose (OMNI in training, propagated L1 RTSW when serving), Kp of
-completed 3-h intervals, hourly Dst of completed hours, daily F10.7, and DONKI CMEs.
+only uses stuff we also get live: solar wind, kp, dst, f10.7 and DONKI CMEs.
+solar wind windows are 30 min or longer because the live delay estimate is off by ~12 min
+on average, so 1 min values wouldnt be reliable.
 
-Solar-wind features use windows of 30 min or longer (2026-11-25): the serving-side L1 lag has
-an 11.6 min mean error vs OMNI, so single-minute values would not transfer.
-
-Every feature at time t uses data at or before t only:
-- solar wind: windows (t - W, t] of the 1-min (flux model) or hourly (Kp/Dst) series;
-- Kp: the last 3-h interval that ended at or before t;
-- Dst: the last hour that ended at or before t;
-- F10.7: the previous UT day's value;
-- CMEs: DONKI CMEs that started at least `CME_LATENCY_H` before t (time for the analysis
-  to be published).
+no peeking into the future, a feature at time t only uses data up to t:
+- solar wind: the window (t - W, t]
+- kp: last 3 h block that finished by t
+- dst: last hour that finished by t
+- f10.7: yesterdays value
+- CMEs: only ones that started at least 6 h before t (DONKI takes a while to post them)
 """
 
 from __future__ import annotations
@@ -24,21 +21,21 @@ import numpy as np
 import pandas as pd
 
 PROTON_MASS_KG = 1.67262192e-27
-CME_LATENCY_H = 6.0  # DONKI analyses usually appear within hours; assume 6 h
-CME_ENLIL_LATENCY_H = 12.0  # WSA-Enlil arrival estimates take longer
+CME_LATENCY_H = 6.0  # guessing DONKI posts CMEs within ~6 h
+CME_ENLIL_LATENCY_H = 12.0  # enlil arrival times take longer
 SW_WINDOWS_MIN = (30, 60, 180, 360)
 
 SW_COLS = ["by_gsm_nt", "bz_gsm_nt", "b_mag_nt", "v_kms", "n_cc", "t_k"]
 
 
 # --------------------------------------------------------------------------------------
-# Physics helpers
+# physics bits
 # --------------------------------------------------------------------------------------
 def pdyn_npa(n_cc: np.ndarray | pd.Series, v_kms: np.ndarray | pd.Series) -> np.ndarray:
-    """Solar-wind dynamic pressure (nPa) from proton density and speed: m_p n V^2.
+    """solar wind pressure in nPa = m_p * n * v^2.
 
-    Protons only. OMNI's own pressure includes alphas (He/H ratio), which the live feed does not
-    provide, so it is recomputed here in training and serving alike.
+    protons only. OMNIs own pressure column includes helium but the live feed doesnt
+    have that so we just calculate it ourselves for both.
     """
     n = np.asarray(n_cc, dtype=float) * 1e6
     v = np.asarray(v_kms, dtype=float) * 1e3
@@ -48,11 +45,10 @@ def pdyn_npa(n_cc: np.ndarray | pd.Series, v_kms: np.ndarray | pd.Series) -> np.
 def newell_coupling(
     v_kms: np.ndarray | pd.Series, by_nt: np.ndarray | pd.Series, bz_nt: np.ndarray | pd.Series
 ) -> np.ndarray:
-    """Newell et al. (2007) coupling dPhi/dt = V^(4/3) Bt^(2/3) sin^(8/3)(theta/2).
+    """newell 2007 coupling, roughly how much energy the solar wind pushes into the
+    magnetosphere. V^(4/3) * Bt^(2/3) * sin^(8/3)(theta/2), theta = clock angle.
 
-    V in km/s, Bt = sqrt(By^2 + Bz^2) in nT (GSM), theta = atan2(By, Bz) the IMF clock angle.
-    Returned in units of 1e3 (km/s)^(4/3) nT^(2/3), so typical values are 0-20 (storms up to
-    ~50).
+    divided by 1000 so normal values are 0-20 and storms go up to ~50.
     """
     v = np.asarray(v_kms, dtype=float)
     by = np.asarray(by_nt, dtype=float)
@@ -63,19 +59,20 @@ def newell_coupling(
 
 
 # --------------------------------------------------------------------------------------
-# Solar-wind window features (1-min input, flux model and serving)
+# solar wind window features (1 min data, flux model)
 # --------------------------------------------------------------------------------------
 def _derived_1min(sw: pd.DataFrame) -> pd.DataFrame:
+    """adds pressure, newell, bt, southward bz etc to the 1 min solar wind"""
     d = sw[SW_COLS].astype(float).copy()
     d["pdyn"] = pdyn_npa(d.n_cc, d.v_kms)
     d["newell"] = newell_coupling(d.v_kms, d.by_gsm_nt, d.bz_gsm_nt)
     d["bt"] = np.hypot(d.by_gsm_nt, d.bz_gsm_nt)
-    d["bs"] = (-d.bz_gsm_nt).clip(lower=0)  # southward component, nT
+    d["bs"] = (-d.bz_gsm_nt).clip(lower=0)  # southward part of bz in nT
     d["south"] = (d.bz_gsm_nt < 0).astype(float).where(d.bz_gsm_nt.notna())
     return d
 
 
-# name -> (column, window minutes, aggregation)
+# feature name -> (column, window in minutes, how to combine)
 SW_FEATURE_SPEC: dict[str, tuple[str, int, str]] = {
     "bz_mean_30": ("bz_gsm_nt", 30, "mean"),
     "bz_mean_60": ("bz_gsm_nt", 60, "mean"),
@@ -99,7 +96,7 @@ SW_FEATURE_SPEC: dict[str, tuple[str, int, str]] = {
     "newell_mean_180": ("newell", 180, "mean"),
     "newell_mean_360": ("newell", 360, "mean"),
     "newell_max_180": ("newell", 180, "max"),
-    "bs_int_180": ("bs", 180, "sum"),  # nT * min; divided by 60 below -> nT h
+    "bs_int_180": ("bs", 180, "sum"),  # nT min, gets /60 below so its nT h
     "south_frac_60": ("south", 60, "mean"),
 }
 SW_FEATURES = list(SW_FEATURE_SPEC)
@@ -108,12 +105,10 @@ SW_FEATURES = list(SW_FEATURE_SPEC)
 def solar_wind_features(
     sw: pd.DataFrame, at: pd.DatetimeIndex | pd.Series, min_valid: float = 0.5
 ) -> pd.DataFrame:
-    """Window features of the 1-min solar wind at the bow-shock nose, evaluated at times `at`.
+    """rolling window solar wind features (means, mins, maxes) at each time in `at`.
 
-    `sw` is indexed by tz-aware UTC minute (regular 1-min grid, NaN for missing) with SW_COLS.
-    Each window is (t - W, t] at minute resolution (`at` is floored to the minute). A window
-    needs at least `min_valid` of its minutes present, else NaN. Columns: SW_FEATURES plus
-    sw_valid_frac_60 (data completeness of the last hour).
+    sw = 1 min solar wind indexed by UTC minute. a window needs at least half its minutes
+    or its NaN. also adds sw_valid_frac_60 = how much of the last hour had data.
     """
     at = pd.DatetimeIndex(pd.to_datetime(at)).floor("min")
     sw = sw.sort_index()
@@ -123,7 +118,7 @@ def solar_wind_features(
     for name, (col, w, agg) in SW_FEATURE_SPEC.items():
         s = d[col]
         r = s.rolling(w, min_periods=max(1, int(np.ceil(min_valid * w))))
-        # "sum" is an integral in nT h, scaled up for missing minutes
+        # sum = integral in nT h, scaled up if minutes are missing
         v = r.mean() * w / 60.0 if agg == "sum" else getattr(r, agg)()
         out[name] = v.reindex(at).to_numpy(dtype="float32")
     valid = d["bz_gsm_nt"].notna().astype(float).rolling(60, min_periods=1).mean()
@@ -132,14 +127,11 @@ def solar_wind_features(
 
 
 # --------------------------------------------------------------------------------------
-# Indices: Kp, Dst, F10.7
+# kp, dst, f10.7
 # --------------------------------------------------------------------------------------
 def kp_features(kp3: pd.Series, at: pd.DatetimeIndex | pd.Series) -> pd.DataFrame:
-    """Kp history from 3-h values indexed by interval start (UTC). Only completed intervals.
-
-    kp_last: last interval that ended at or before t; kp_max_24h / kp_mean_24h: the last 8
-    completed intervals.
-    """
+    """kp features from the 3 h kp values: last kp, and max/mean over the last 24 h.
+    only uses 3 h blocks that already finished"""
     at = pd.DatetimeIndex(pd.to_datetime(at))
     k = kp3.sort_index()
     k = k[~k.index.duplicated()].asfreq("3h")
@@ -157,11 +149,8 @@ def kp_features(kp3: pd.Series, at: pd.DatetimeIndex | pd.Series) -> pd.DataFram
 
 
 def dst_features(dst: pd.Series, at: pd.DatetimeIndex | pd.Series) -> pd.DataFrame:
-    """Dst history from hourly values indexed by hour start. Only completed hours.
-
-    dst_last: last hour ended at or before t; dst_min_24h; dst_change_3h = dst_last minus the
-    value 3 h earlier (recovery vs main phase).
-    """
+    """dst features: last hour, min over 24 h, and change over 3 h (tells you if the
+    storm is getting worse or recovering). finished hours only"""
     at = pd.DatetimeIndex(pd.to_datetime(at))
     d = dst.sort_index()
     d = d[~d.index.duplicated()].asfreq("1h")
@@ -176,7 +165,7 @@ def dst_features(dst: pd.Series, at: pd.DatetimeIndex | pd.Series) -> pd.DataFra
 
 
 def f107_features(f107_daily: pd.Series, at: pd.DatetimeIndex | pd.Series) -> pd.DataFrame:
-    """F10.7 (sfu) of the previous UT day and its trailing 81-day mean (indexed by UTC day)."""
+    """yesterdays f10.7 and the 81 day average"""
     at = pd.DatetimeIndex(pd.to_datetime(at))
     f = f107_daily.sort_index()
     f = f[~f.index.duplicated()].asfreq("1D")
@@ -190,34 +179,29 @@ def f107_features(f107_daily: pd.Series, at: pd.DatetimeIndex | pd.Series) -> pd
 
 
 # --------------------------------------------------------------------------------------
-# CMEs (DONKI)
+# CMEs from DONKI
 # --------------------------------------------------------------------------------------
 def _hours(x: pd.Series | pd.DatetimeIndex) -> np.ndarray:
-    """Tz-aware UTC timestamps -> float hours since the epoch (NaT -> NaN)."""
+    """timestamps -> hours since 1970 as floats (NaT -> NaN)"""
     t = pd.DatetimeIndex(pd.to_datetime(x, utc=True))
     h = t.tz_localize(None).to_numpy(dtype="datetime64[ns]").astype("int64") / 3.6e12
     return np.where(t.isna(), np.nan, h)
 
 
 def earth_directed(cme: pd.DataFrame) -> pd.Series:
-    """DONKI CMEs that may hit Earth: |longitude| <= 45 deg, or half-angle >= 45 deg (wide/halo).
-
-    Missing geometry counts as not Earth-directed.
-    """
+    """True for CMEs that might hit earth: within 45 deg of the sun-earth line or really
+    wide (half angle >= 45). missing values count as no"""
     lon = cme["longitude_deg"].astype(float)
     ha = cme["half_angle_deg"].astype(float)
     return (lon.abs() <= 45) | (ha >= 45)
 
 
 def cme_features(cme: pd.DataFrame, at: pd.DatetimeIndex | pd.Series) -> pd.DataFrame:
-    """CME features at times `at` from DONKI (time, speed_kms, longitude_deg, half_angle_deg,
-    enlil_arrival).
-
-    - cme_max_speed_96h: fastest Earth-directed CME launched in [t-96 h, t-latency];
-      0 when there is none (DONKI coverage starts 2010; earlier times are NaN, set by caller);
-    - cme_hours_since: hours since the launch of the most recent such CME (capped at 240);
-    - cme_enlil_dt_h: hours from t to the nearest WSA-Enlil predicted arrival among CMEs
-      launched before t - 12 h, if it falls in [t-24 h, t+96 h]; else NaN.
+    """CME features at each time:
+    - cme_max_speed_96h: fastest earth facing CME in the last 4 days (0 if none)
+    - cme_hours_since: hours since the last one, max 240
+    - cme_enlil_dt_h: hours until the closest predicted enlil arrival (between -24 and
+      +96 h), NaN if there isnt one
     """
     at = pd.DatetimeIndex(pd.to_datetime(at))
     c = cme[earth_directed(cme)].sort_values("time")
@@ -252,10 +236,10 @@ def cme_features(cme: pd.DataFrame, at: pd.DatetimeIndex | pd.Series) -> pd.Data
 
 
 # --------------------------------------------------------------------------------------
-# Time and position
+# time and position
 # --------------------------------------------------------------------------------------
 def time_features(at: pd.DatetimeIndex | pd.Series) -> pd.DataFrame:
-    """Season and UT as sin/cos (they control dipole tilt and hemispheric illumination)."""
+    """day of year and time of day as sin/cos (season + earth's tilt matter for the aurora)"""
     at = pd.DatetimeIndex(pd.to_datetime(at))
     doy = 2 * np.pi * (at.dayofyear.to_numpy() - 1) / 365.25
     ut = 2 * np.pi * (at.hour.to_numpy() + at.minute.to_numpy() / 60) / 24
@@ -270,7 +254,7 @@ def time_features(at: pd.DatetimeIndex | pd.Series) -> pd.DataFrame:
 
 
 def position_features(mlat: pd.Series, mlt: pd.Series) -> pd.DataFrame:
-    """|AACGM MLat|, MLT as sin/cos, and hemisphere (1 = north)."""
+    """|mlat|, mlt as sin/cos and north (1) or south (0)"""
     m = np.asarray(mlat, dtype=float)
     a = 2 * np.pi * np.asarray(mlt, dtype=float) / 24
     return pd.DataFrame(
@@ -289,7 +273,7 @@ F107_FEATURES = ["f107_prev", "f107_81d"]
 CME_FEATURES = ["cme_max_speed_96h", "cme_hours_since", "cme_enlil_dt_h"]
 TIME_FEATURES = ["doy_sin", "doy_cos", "ut_sin", "ut_cos"]
 POSITION_FEATURES = ["abs_mlat", "mlt_sin", "mlt_cos", "north"]
-SAT_FEATURE = "sat"  # categorical (F16/F17/F18), user decision 2026-11-25
+SAT_FEATURE = "sat"  # which satellite, F16/F17/F18 as a category
 FLUX_FEATURES = [
     *POSITION_FEATURES,
     SAT_FEATURE,
@@ -303,15 +287,15 @@ FLUX_FEATURES = [
 ]
 
 
-CME_START = pd.Timestamp("2010-01-01", tz="UTC")  # DONKI coverage starts here
+CME_START = pd.Timestamp("2010-01-01", tz="UTC")  # DONKI data starts here
 
 
 @dataclass
 class FeatureInputs:
-    """Inputs shared by training and serving feature builders.
+    """all the raw inputs the feature functions need, in one place.
 
-    omni1: 1-min solar wind indexed by time (SW_COLS); kp3: 3-h Kp at interval start; dst:
-    hourly Dst at hour start; f107: daily F10.7 at day start; cme: parsed DONKI CMEs.
+    omni1 = 1 min solar wind, kp3 = 3 h kp, dst = hourly dst, f107 = daily f10.7,
+    cme = DONKI CME table
     """
 
     omni1: pd.DataFrame
@@ -323,8 +307,7 @@ class FeatureInputs:
 
 
 def index_features(inp: FeatureInputs, at: pd.DatetimeIndex | pd.Series) -> pd.DataFrame:
-    """Kp, Dst, F10.7, CME and time features at times `at` (CMEs evaluated at the hour start;
-    NaN before DONKI coverage)."""
+    """kp, dst, f10.7, CME and time features together. CME stuff is NaN before 2010"""
     at = pd.DatetimeIndex(at)
     hr = at.floor("1h")
     uh = hr.unique()
@@ -338,7 +321,7 @@ def index_features(inp: FeatureInputs, at: pd.DatetimeIndex | pd.Series) -> pd.D
 
 
 def time_level_flux_features(inp: FeatureInputs, at: pd.DatetimeIndex) -> pd.DataFrame:
-    """The flux features that depend on time only (solar wind + indices), one row per time."""
+    """all features that only depend on time (not position), one row per time"""
     at = pd.DatetimeIndex(at)
     sw = solar_wind_features(inp.omni1, at)
     return pd.concat([sw.reset_index(drop=True), index_features(inp, at)], axis=1)
@@ -347,9 +330,8 @@ def time_level_flux_features(inp: FeatureInputs, at: pd.DatetimeIndex) -> pd.Dat
 def grid_flux_features(
     tl: pd.DataFrame, mlat: np.ndarray, mlt: np.ndarray, sat: int = 17
 ) -> pd.DataFrame:
-    """Cross time-level features `tl` (one row per time) with grid points (signed AACGM
-    `mlat`, `mlt`, same length): rows ordered time-major. Returns FLUX_FEATURES with `sat`
-    categorical over (16, 17, 18)."""
+    """combines the time features with every grid point so the model can predict a full
+    map for each time. rows go time by time"""
     nt, ng = len(tl), len(mlat)
     pos = position_features(pd.Series(np.asarray(mlat, float)), pd.Series(np.asarray(mlt, float)))
     out = pd.concat(
@@ -368,12 +350,10 @@ def track_flux_features(
     mlt: pd.Series,
     sat: pd.Series | int,
 ) -> pd.DataFrame:
-    """FLUX_FEATURES for arbitrary sample times and positions (e.g. 10-s DMSP bins).
+    """flux features for any list of times + positions (eg the DMSP 10 s bins).
 
-    Time-level features are computed once per unique minute (the time floored to the minute)
-    and joined back. Solar-wind windows (t - W, t] contain the same 1-min samples for t and its
-    minute floor, and Kp/Dst/F10.7 intervals end on the hour, so only the UT/day-of-year terms
-    differ, by under 60 s."""
+    to save time the time features are worked out once per minute and joined back on.
+    only the time of day bit is off and by less than 60 s so it doesnt matter"""
     t = pd.Series(pd.DatetimeIndex(time)).dt.floor("min")
     um = pd.DatetimeIndex(t.unique())
     tl = time_level_flux_features(inp, um).set_index(um)
@@ -386,7 +366,7 @@ def track_flux_features(
 
 
 # --------------------------------------------------------------------------------------
-# Hourly features and targets for Kp / Dst forecasting
+# hourly features + targets for the kp / dst forecasts
 # --------------------------------------------------------------------------------------
 HOURLY_SPEC: dict[str, tuple[str, int, str]] = {
     "bz_mean_1h": ("bz_gsm_nt", 1, "mean"),
@@ -400,9 +380,8 @@ HOURLY_SPEC: dict[str, tuple[str, int, str]] = {
     "v_mean_1h": ("v_kms", 1, "mean"),
     "v_mean_6h": ("v_kms", 6, "mean"),
     "v_max_24h": ("v_kms", 24, "max"),
-    # v_mean_72h dropped 2026-11-27 (user decision): live RTSW serves only ~24 h of 1-min data,
-    # so a 72-h window (>= 36 h needed) cannot be computed at serving time. No window here may
-    # exceed 24 h (MAX_LIVE_SW_HOURS).
+    # took out v_mean_72h, live feed only has ~24 h of data so it cant be done live.
+    # nothing here can be longer than 24 h
     "n_mean_1h": ("n_cc", 1, "mean"),
     "n_mean_6h": ("n_cc", 6, "mean"),
     "t_mean_3h": ("t_k", 3, "mean"),
@@ -415,7 +394,7 @@ HOURLY_SPEC: dict[str, tuple[str, int, str]] = {
     "newell_max_24h": ("newell", 24, "max"),
 }
 HOURLY_SW_FEATURES = list(HOURLY_SPEC)
-MAX_LIVE_SW_HOURS = 24  # longest hourly window the live RTSW feed (~24 h) supports
+MAX_LIVE_SW_HOURS = 24  # live feed only goes back ~24 h
 KPDST_FEATURES = [
     *HOURLY_SW_FEATURES,
     *KP_FEATURES,
@@ -427,9 +406,10 @@ KPDST_FEATURES = [
 
 
 def hourly_sw_features(oh: pd.DataFrame) -> pd.DataFrame:
-    """Window features of hourly OMNI (index or column `time` = hour start) for issue times
-    t = hour start + 1 h, i.e. using hours that ended at or before t. Returns `time` (issue
-    time) plus HOURLY_SW_FEATURES. Windows need at least half their hours present.
+    """hourly solar wind window features for the kp/dst models.
+
+    time in the output = when the forecast is made, so it only uses hours that already
+    ended. a window needs at least half its hours.
     """
     h = oh.set_index("time").sort_index() if "time" in oh else oh.sort_index()
     h = h[~h.index.duplicated()].asfreq("1h")
@@ -456,12 +436,10 @@ KPDST_TARGETS = {
 
 
 def kpdst_targets(oh: pd.DataFrame) -> pd.DataFrame:
-    """Targets for issue times t on the hourly grid (`time` = hour start of OMNI rows).
+    """what the kp/dst models try to predict for each forecast time t.
 
-    Issue time t is an hour boundary; features use hours that ended at or before t. The 1-h
-    targets are the hour [t, t+1 h), whose value is known 1 h after issue (persistence =
-    the last completed hour / 3-h interval). Day windows need all 24 hours present, else NaN.
-    Never gap-filled.
+    1 h targets = the next hour. day targets = max kp / min dst over day 1, 2 and 3.
+    a day needs all 24 hours or its NaN. targets are never gap filled.
     """
     h = oh.set_index("time").sort_index()
     h = h[~h.index.duplicated()].asfreq("1h")
@@ -470,7 +448,8 @@ def kpdst_targets(oh: pd.DataFrame) -> pd.DataFrame:
     out["kp_1h"] = kp
     out["dst_1h"] = dst
     for k in (1, 2, 3):
-        fwd_kp = kp[::-1].rolling(24, min_periods=24).max()[::-1]  # max over [t, t+24)
+        fwd_kp = kp[::-1].rolling(24, min_periods=24).max()[::-1]  # max over the next 24 h
+
         fwd_dst = dst[::-1].rolling(24, min_periods=24).min()[::-1]
         out[f"kp_max_d{k}"] = fwd_kp.shift(-24 * (k - 1))
         out[f"dst_min_d{k}"] = fwd_dst.shift(-24 * (k - 1))

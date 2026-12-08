@@ -1,5 +1,5 @@
-"""Chatbot tools. Thin wrappers: the numbers come from the poller snapshot (`aurora.serve`) and
-the analog library (`aurora.analogs`); nothing is computed here that the API does not also serve.
+"""the tools the chatbot can call. they just read numbers out of the poller snapshot and
+the analog storm library, nothing new gets calculated here
 """
 
 from __future__ import annotations
@@ -57,6 +57,7 @@ SPECS = [
 
 
 def load_snapshot(path: Path | None = None) -> dict:
+    """reads the latest snapshot the poller wrote"""
     from api.poller import SNAPSHOT
 
     p = Path(path or SNAPSHOT)
@@ -67,10 +68,13 @@ def load_snapshot(path: Path | None = None) -> dict:
 
 @lru_cache(maxsize=1)
 def analog_library() -> AnalogLibrary:
+    """loads the past storm library (only once)"""
     return AnalogLibrary.load(ANALOG_LIBRARY)
 
 
 def get_current_forecast(snap: dict, lat: float | None = None, lon: float | None = None) -> dict:
+    """tool: current conditions + kp/dst forecasts. with a lat/lon it also says where the
+    oval edge is near there"""
     c = snap["conditions"]
     out = {
         "generated_at": snap["generated_at"],
@@ -116,6 +120,7 @@ def get_current_forecast(snap: dict, lat: float | None = None, lon: float | None
 
 
 def find_analog_storms(snap: dict, k: int | None = 5) -> dict:
+    """tool: the k past storms that started in conditions most like right now"""
     x = snap["kpdst_features"]
     cond = {f: x.get(f) for f in ANALOG_FEATURES}
     r = analog_library().query(cond, k=max(1, min(int(k or 5), 10)))
@@ -133,7 +138,7 @@ TOOLS = {"get_current_forecast": get_current_forecast, "find_analog_storms": fin
 
 
 def call(name: str, args: dict, snap: dict) -> dict:
-    """Run tool `name` with JSON arguments against the snapshot; errors become a result."""
+    """runs a tool by name. errors get sent back to the LLM instead of crashing"""
     if name not in TOOLS:
         return {"error": f"unknown tool {name}"}
     try:

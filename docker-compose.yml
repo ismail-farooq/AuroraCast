@@ -1,10 +1,9 @@
-# One poller, any number of API workers (CLAUDE.md 2026-11-25). Both services use the same image
-# (see Dockerfile), which already contains the models, the chatbot index and the web page.
+# runs the poller and the api, both from the same image (see Dockerfile)
 #
 #   docker compose up -d --build      then open http://localhost:8000
 #
-# Keys come from .env in this folder (compose reads it for ${...}); only the key each service
-# needs is passed in. The poller writes the snapshot to a shared volume; the API only reads it.
+# keys come from .env in this folder, each service only gets the key it needs
+# poller writes the snapshot to a shared volume and the api just reads it
 services:
   poller:
     build: .

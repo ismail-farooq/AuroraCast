@@ -1,18 +1,18 @@
-// Data contract between the web app and the API (api/schemas.py). The mock source returns the
-// same shapes, so the only difference between the two is the DataSource implementation.
+// all the data types the website uses. they match the API responses (api/schemas.py).
+// the mock source gives back the same shapes so the rest of the app doesnt care which one it is
 
 export interface DataAge {
-  /** ISO time of the newest input used */
+  /** when the newest data was measured (ISO time) */
   observedAt: string | null
-  /** seconds between observedAt and now */
+  /** how many seconds ago that was */
   ageSeconds: number | null
   source: string
 }
 
 export interface Conditions {
-  /** newest solar-wind minute at the bow-shock nose */
+  /** time of the newest solar wind (at the bow shock) */
   time: string | null
-  /** solar-wind values are means over the last `windowMin` minutes */
+  /** values are averages over this many minutes */
   windowMin: number
   bzGsmNt: number | null
   byGsmNt: number | null
@@ -27,8 +27,8 @@ export interface Conditions {
 }
 
 /**
- * One Kp forecast. kind 'hour': Kp of the hour [time, end). kind 'day_max': maximum Kp over the
- * 24-h window [time, end). kind 'observed': last completed 3-h Kp (horizon 0).
+ * one kp value for the chart. hour = next hour, day_max = highest kp over a day,
+ * observed = the last real kp (not a forecast)
  */
 export interface KpForecastPoint {
   time: string
@@ -36,11 +36,11 @@ export interface KpForecastPoint {
   horizonH: number
   kind: 'observed' | 'hour' | 'day_max'
   kp: number
-  kpLo: number // lower end of the 90% interval
-  kpHi: number // upper end of the 90% interval
+  kpLo: number // bottom of the 90% range
+  kpHi: number // top of the 90% range
 }
 
-/** One cell of the oval grid (1 x 1 deg geographic). */
+/** one 1x1 deg grid cell of the aurora map */
 export interface OvalCell {
   lat: number
   lon: number
@@ -52,9 +52,9 @@ export interface OvalCell {
 
 export interface BoundaryPoint {
   lon: number
-  /** signed geographic latitude of the equatorward edge */
+  /** latitude of the bottom edge of the oval (negative in the south) */
   lat: number
-  /** more equatorward / more poleward edges from the 90% flux intervals (null: none) */
+  /** edge using the top / bottom of the flux range (null if there isnt one) */
   latLo: number | null
   latHi: number | null
 }
@@ -69,7 +69,7 @@ export interface Frame {
 export interface OvalGrid {
   time: string
   frame: FrameId
-  /** cells with non-negligible flux only */
+  /** only cells with some flux */
   cells: OvalCell[]
   boundary: BoundaryPoint[]
   boundaryNote: string
@@ -97,6 +97,6 @@ export interface DataSource {
   kpForecast(): Promise<KpForecastPoint[]>
   frames(): Promise<Frame[]>
   oval(frame: FrameId): Promise<OvalGrid>
-  /** chatbot turn; absent for the mock source */
+  /** send a chat message. the mock and static modes dont have this */
   chat?(message: string, history: ChatTurn[]): Promise<ChatReply>
 }

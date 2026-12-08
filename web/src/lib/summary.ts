@@ -1,17 +1,17 @@
-// "Where to look" summary computed in the browser from the oval grid: the brightest predicted
-// aurora in darkness, grouped into distinct spots, each with the nearest well-known viewing
-// place. Uses the same brightness model and naked-eye threshold as the observer.
+// the "where to look" box. finds the brightest predicted aurora where its dark, up to 3
+// spots far apart, and names the closest well known place for each.
+// uses the same brightness rules as observer.ts
 import type { OvalGrid } from './types'
 import { type ColorLut, RED_630_RGB, fullBrightness, lookup } from './colorLut'
 import { VISIBLE_5577_R } from './observer'
 import { compass, bearingDeg, distanceKm, sunElevationDeg } from './geo'
 
-const DARK_SUN_DEG = -6 // aurora can be seen once the sun is below -6 deg (as in the observer)
+const DARK_SUN_DEG = -6 // dark enough once the sun is 6 deg below the horizon
 const SPOT_SEPARATION_KM = 1500
 const MAX_SPOTS = 3
-const RED_EYE_WEIGHT = 0.3 // the eye is far less sensitive to 630 nm (as in the observer)
+const RED_EYE_WEIGHT = 0.3 // eyes are bad at red (same as observer.ts)
 
-/** Well-known places at auroral latitudes, used only to name spots. */
+/** well known aurora places, just used to name the spots */
 export const PLACES: { name: string; lat: number; lon: number }[] = [
   { name: 'Alert, Canada', lat: 82.5, lon: -62.35 },
   { name: 'Ny-Ålesund, Svalbard', lat: 78.92, lon: 11.93 },
@@ -52,31 +52,33 @@ export const PLACES: { name: string; lat: number; lon: number }[] = [
 export interface Spot {
   lat: number
   lon: number
-  /** eye-weighted brightness, R (the larger of 557.7 nm and 0.3 x 630.0 nm) */
+  /** brightness for the eye in R (green, or red x0.3, whichever is bigger) */
   r: number
-  /** same, at the top of the 90% flux interval */
+  /** same but using the top of the 90% flux range */
   rHi: number
   red: boolean
-  /** predicted color (camera rendering) at full brightness; physics-derived estimate */
+  /** predicted color (camera version, full brightness). only an estimate */
   rgb: [number, number, number]
   place: { name: string; distanceKm: number; direction: string }
 }
 
 export interface Summary {
   visible: boolean
-  /** some dark cell reaches the naked-eye threshold at the top of its 90% interval */
+  /** could be visible somewhere if the flux is at the top of its range */
   possibleAtUpper: boolean
   spots: Spot[]
-  /** brightest aurora on the sunlit side, which cannot be seen */
+  /** brightest aurora where its daytime (cant be seen) */
   sunlit: { r: number; hemisphere: 'N' | 'S' } | null
 }
 
+/** how bright a cell looks to the eye, and if its mostly red */
 function eye(lut: ColorLut, eavg: number, flux: number): { r: number; red: boolean } {
   const { i5577, i6300 } = lookup(lut, eavg, flux, 'camera')
   const red = i6300 * RED_EYE_WEIGHT
   return red > i5577 ? { r: red, red: true } : { r: i5577, red: false }
 }
 
+/** closest place in PLACES + how far and which way */
 function nearestPlace(lat: number, lon: number): Spot['place'] {
   let best = PLACES[0]
   let bd = Infinity
@@ -87,7 +89,7 @@ function nearestPlace(lat: number, lon: number): Spot['place'] {
   return { name: best.name, distanceKm: bd, direction: compass(bearingDeg(best.lat, best.lon, lat, lon)) }
 }
 
-/** Where predicted aurora is brightest in darkness, as up to 3 spots at least 1,500 km apart. */
+/** builds the summary: up to 3 brightest dark spots at least 1500 km apart */
 export function summarize(oval: OvalGrid, lut: ColorLut, time: Date): Summary {
   const dark: { c: OvalGrid['cells'][number]; r: number; red: boolean }[] = []
   let sunlit: Summary['sunlit'] = null

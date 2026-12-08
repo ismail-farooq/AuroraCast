@@ -1,11 +1,11 @@
-// Observer-mode answer computed in the browser from the oval grid. In Phase 8 the API's
-// /visibility endpoint (same geometry, src/aurora/color.py) replaces this.
+// "can I see it from here" - when you click the globe this works out if theres aurora
+// above your horizon, which direction, how high and what color, using the oval map
 import type { OvalGrid } from './types'
 import { type ColorLut, RED_630_RGB, fullBrightness, lookup } from './colorLut'
 import { bearingDeg, compass, distanceKm, elevationDeg, sunElevationDeg } from './geo'
 
-export const VISIBLE_5577_R = 1000 // about the naked-eye threshold for green aurora (assumption)
-const MIN_ELEV_DEG = 5 // horizon obstructions and extinction
+export const VISIBLE_5577_R = 1000 // roughly what you need to see green with your eyes (guess)
+const MIN_ELEV_DEG = 5 // anything lower is blocked by hills/haze
 
 export interface ObserverAnswer {
   lat: number
@@ -18,17 +18,17 @@ export interface ObserverAnswer {
   brightestR: number | null
   distanceKm: number | null
   colorNote: string
-  /** Brightest aurora above the horizon whether or not it reaches the naked-eye threshold, so a
-   * "not visible" answer can say how faint it is. `r` is eye-weighted (630 nm x 0.3). */
+  /** brightest aurora above the horizon even if its too faint to see, so we can say how
+   * faint. red counts x0.3 since the eye is bad at red */
   inView: { r: number; red: boolean; el: number; direction: string; distanceKm: number } | null
-  /** Predicted color (camera rendering, normalized to full brightness) of the aurora the answer
-   * is about: the visible one if any, else the brightest in view. Physics-derived estimate. */
+  /** predicted color of that aurora (camera version, full brightness). only an estimate */
   swatch: [number, number, number] | null
-  /** whether that color comes from the red 630 nm line (else green 557.7 nm) */
+  /** true if its the red line, false if green */
   swatchRed: boolean | null
 }
 
 
+/** the answer for someone standing at lat/lon: visible or not, direction, height, color */
 export function observe(lat: number, lon: number, time: Date, oval: OvalGrid, lut: ColorLut): ObserverAnswer {
   const sun = sunElevationDeg(time, lat, lon)
   const darkness = sun < -12 ? 'dark' : sun < -6 ? 'twilight' : 'daylight'
@@ -38,12 +38,12 @@ export function observe(lat: number, lon: number, time: Date, oval: OvalGrid, lu
     const d = distanceKm(lat, lon, c.lat, c.lon)
     if (d > 2000) continue
     const { rgb, i5577, i6300 } = lookup(lut, c.eavgKev, c.efluxMwM2, 'camera')
-    // green base at ~110 km, red top at ~250 km: whichever is seen higher above the horizon
+    // green is at ~110 km and red at ~250 km, red can be seen from further away
     const elG = elevationDeg(110, d)
     const elR = elevationDeg(250, d)
     const candidates = [
       { el: elG, r: i5577, red: false },
-      { el: elR, r: i6300 * 0.3, red: true }, // the eye is far less sensitive to 630 nm
+      { el: elR, r: i6300 * 0.3, red: true }, // eyes are bad at seeing red
     ]
     for (const k of candidates) {
       if (k.el < MIN_ELEV_DEG) continue
@@ -55,7 +55,7 @@ export function observe(lat: number, lon: number, time: Date, oval: OvalGrid, lu
   }
   const inView = top ? { r: top.r, red: top.red, el: top.el, direction: compass(top.brg), distanceKm: top.d } : null
   const pick = best ?? top
-  // red top only in view: show the 630 nm red, not the whole column's camera mix
+  // if only the red top is in view show red, not the mixed color
   const swatch = pick ? (pick.red ? RED_630_RGB : fullBrightness(pick.rgb)) : null
   const base = { lat, lon, sunElevDeg: sun, darkness, inView, swatch, swatchRed: pick ? pick.red : null } as const
   if (!best || darkness === 'daylight') {

@@ -1,9 +1,9 @@
-"""Static export: the API's GET responses for one snapshot, written as JSON files.
+"""saves every API response as a json file so the site works without a server.
 
-Used when there is no API server (GitHub Actions publishes the files; the web page reads them
-with VITE_DATA_URL). The responses come from `api.main.create_app` itself, so the static files
-and the live API always have the same shapes. Ages (`ageSeconds`) are frozen at export time;
-the web page recomputes them from `observedAt`.
+the free deployment has no backend, github actions runs this and publishes the files and
+the website reads them (VITE_DATA_URL). it calls the real API code so the files are
+exactly the same as the live API. the ageSeconds values get stuck at export time but the
+website works them out again from observedAt.
 
     python -m api.export --snapshot data/live/snapshot.json --out site/
 """
@@ -16,7 +16,7 @@ from pathlib import Path
 
 from api.poller import SNAPSHOT
 
-# API path -> file name. The web page's static mode uses the same mapping (web/src/lib/apiSource.ts).
+# api path -> file name. web/src/lib/apiSource.ts has the same list, keep them matching
 FILES = {
     "/api/health": "health.json",
     "/api/conditions": "conditions.json",
@@ -30,9 +30,8 @@ FILES = {
 
 
 def export_static(snapshot: Path, out: Path) -> list[str]:
-    """Write every FILES response for `snapshot` into `out`; returns the files written.
-    Raises if there is no snapshot or a required response fails (a missing 'lead' frame is
-    skipped)."""
+    """writes all the api responses into the out folder and returns the file names.
+    errors if theres no snapshot or a request fails (missing lead map is fine, skipped)"""
     from fastapi.testclient import TestClient
 
     from api.main import create_app
@@ -54,6 +53,7 @@ def export_static(snapshot: Path, out: Path) -> list[str]:
 
 
 def main(argv: list[str] | None = None) -> None:
+    """command line entry"""
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--snapshot", type=Path, default=SNAPSHOT)
     ap.add_argument("--out", type=Path, required=True)

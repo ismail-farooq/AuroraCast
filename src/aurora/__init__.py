@@ -1,6 +1,6 @@
-"""Aurora Forecast: shared library used by notebooks, the API, and the RAG tools.
+"""aurora package - all the shared code (notebooks, api and the chatbot all import from here).
 
-Submodules: io, cleaning, coords, features, models, color, analogs, serve.
+modules: io, cleaning, coords, features, models, color, analogs, oval, serve
 """
 
 __version__ = "0.1.0"

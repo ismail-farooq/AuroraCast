@@ -1,9 +1,8 @@
-"""Retrieval routing (user decision 2026-11-27).
+"""decides where the chatbot looks for sources depending on the question.
 
-- Questions about this project's models (accuracy, errors, uncertainty, limitations, data,
-  method): the project-reports collection first, then SWPC references.
-- All other questions: SWPC sources first, then DONKI CME notes to fill; the project reports
-  are not searched.
+- questions about our own models (accuracy, errors, limits, data, method) -> our project
+  reports first, then SWPC pages
+- everything else -> SWPC pages first, then DONKI CME notes. project reports arent searched
 """
 
 from __future__ import annotations
@@ -24,10 +23,11 @@ PROJECT_PATTERNS = [
     r"\bcolou?rs?\b", r"\bpredicted\b", r"\bmean energy\b", r"\benergy flux\b",
 ]  # fmt: skip
 _PROJECT = re.compile("|".join(PROJECT_PATTERNS), re.IGNORECASE)
-MIN_SCORE = 0.25  # cosine similarity below which a chunk is dropped
+MIN_SCORE = 0.25  # chunks less similar than this get dropped
 
 
 def is_project_question(q: str) -> bool:
+    """True if the question is about our project (matches any of the patterns above)"""
     return bool(_PROJECT.search(q))
 
 
@@ -36,12 +36,12 @@ CURRENT = re.compile(
     r"3-day|three-day|alerts?|watch(es)?|warnings?|bulletin|outlook)\b",
     re.IGNORECASE,
 )
-STATIC_SWPC = ["swpc_scales", "swpc_glossary"]  # reference pages
-LIVE_SWPC = ["swpc_discussion", "swpc_3day", "swpc_alerts"]  # current products
+STATIC_SWPC = ["swpc_scales", "swpc_glossary"]  # pages that dont change
+LIVE_SWPC = ["swpc_discussion", "swpc_3day", "swpc_alerts"]  # stuff that updates daily
 
 
 def _take(groups: list[tuple[list[dict], int]], k: int) -> list[dict]:
-    """Up to the quota from each group in order, then fill to `k` from the leftovers in order."""
+    """takes up to quota hits from each group, then fills up to k with whats left over"""
     out, rest = [], []
     for hits, quota in groups:
         out += hits[:quota]
@@ -50,16 +50,16 @@ def _take(groups: list[tuple[list[dict], int]], k: int) -> list[dict]:
 
 
 def retrieve(q: str, k: int = 6) -> list[dict]:
-    """Chunks for question `q`, in the order they are shown to the LLM.
+    """gets the k chunks to give the LLM for a question.
 
-    Project questions: project reports (k - 2), then SWPC reference pages (2).
-    General questions: SWPC reference pages (3), current SWPC products (1), DONKI notes (2);
-    questions about current products ("latest", "alert", "3-day", ...): products (3) first;
-    unused quota is filled in the same order. Chunks below MIN_SCORE are dropped.
+    project question: 4 from our reports, 2 SWPC pages
+    normal question: 3 SWPC pages, 1 current SWPC product, 2 DONKI notes
+    asks about latest/alerts/3-day etc: 3 current products first
     """
     emb = index.embed([q])[0]
 
     def get(name: str, sources: list[str] | None = None) -> list[dict]:
+        """search one collection and drop weak matches"""
         return [h for h in index.search(q, k, name, sources, emb=emb) if h["score"] >= MIN_SCORE]
 
     static = get(index.REFERENCE, STATIC_SWPC)
@@ -67,6 +67,6 @@ def retrieve(q: str, k: int = 6) -> list[dict]:
         return _take([(get(index.PROJECT), k - 2), (static, 2)], k)
     live = get(index.REFERENCE, LIVE_SWPC)
     donki = get(index.REFERENCE, ["donki_cme"])
-    if CURRENT.search(q):  # asks about current SWPC products: those first
+    if CURRENT.search(q):  # asking about whats happening now
         return _take([(live, 3), (static, 2), (donki, 1)], k)
     return _take([(static, 3), (live, 1), (donki, 2)], k)

@@ -1,8 +1,9 @@
-"""Chunk the corpus (rag/ingest.py), embed it with sentence-transformers and store it in a local
-ChromaDB collection (rag/chroma/, gitignored). Retrieval for the chatbot is `search()`.
+"""builds the chatbot's search index. splits the corpus (from ingest.py) into chunks,
+embeds them with all-MiniLM-L6-v2 and saves them in chromadb (rag/chroma/, not in git).
+search() is what the chatbot uses to look things up.
 
-Embeddings: all-MiniLM-L6-v2 (sentence-transformers), computed here and passed to Chroma, so
-Chroma never downloads its own embedding model. Usage: python -m rag.index
+we do the embedding ourselves so chroma doesnt download its own model.
+run: python -m rag.index
 """
 
 from __future__ import annotations
@@ -21,8 +22,8 @@ CHUNK_CHARS, OVERLAP_CHARS = 900, 150
 
 
 def chunk(text: str, size: int = CHUNK_CHARS, overlap: int = OVERLAP_CHARS) -> list[str]:
-    """Split on paragraph (then sentence) boundaries into pieces of about `size` characters;
-    consecutive pieces share about `overlap` characters of context."""
+    """splits text into ~900 character chunks at paragraph/sentence breaks, with ~150
+    characters overlap between chunks"""
     paras = [p.strip() for p in re.split(r"\n\s*\n", text) if p.strip()]
     units: list[str] = []
     for p in paras:
@@ -34,7 +35,7 @@ def chunk(text: str, size: int = CHUNK_CHARS, overlap: int = OVERLAP_CHARS) -> l
     for u in units:
         if cur and len(cur) + len(u) + 1 > size:
             out.append(cur)
-            tail = cur[-overlap:].split(" ", 1)[-1] if overlap else ""  # start at a word
+            tail = cur[-overlap:].split(" ", 1)[-1] if overlap else ""  # dont cut a word in half
             cur = f"{tail} {u}" if tail else u
         else:
             cur = f"{cur}\n{u}" if cur else u
@@ -45,7 +46,7 @@ def chunk(text: str, size: int = CHUNK_CHARS, overlap: int = OVERLAP_CHARS) -> l
 
 @lru_cache(maxsize=1)
 def embedder():
-    """The sentence-transformers model (offline if it is already cached)."""
+    """loads the embedding model (offline if its already downloaded)"""
     from huggingface_hub import try_to_load_from_cache
 
     if try_to_load_from_cache(EMBED_MODEL, "config.json"):
@@ -56,22 +57,24 @@ def embedder():
 
 
 def embed(texts: list[str]) -> list[list[float]]:
+    """turns texts into vectors"""
     return embedder().encode(texts, batch_size=64, normalize_embeddings=True).tolist()
 
 
-# Two collections (user decision 2026-11-27): background references (SWPC, DONKI) and this
-# project's own reports. The project collection is searched only for questions about the
-# models' accuracy and limitations (`rag.route`).
+# two collections: general stuff (SWPC, DONKI) and our own project reports.
+# the project one only gets searched for questions about our models (see route.py)
 REFERENCE, PROJECT = "aurora_reference", "aurora_project"
 SWPC_SOURCES = ["swpc_scales", "swpc_glossary", "swpc_discussion", "swpc_3day", "swpc_alerts"]
 
 
 def collection_for(source: str) -> str:
+    """which collection a document goes in"""
     return PROJECT if source == "project" else REFERENCE
 
 
 @lru_cache(maxsize=4)
 def collection(name: str = REFERENCE):
+    """opens (or creates) a chroma collection"""
     import chromadb
 
     client = chromadb.PersistentClient(path=str(DB))
@@ -80,7 +83,7 @@ def collection(name: str = REFERENCE):
 
 
 def build() -> dict[str, int]:
-    """(Re)build both collections from the corpus. Returns chunks per collection."""
+    """rebuilds both collections from scratch. returns how many chunks went in each"""
     import chromadb
 
     docs = [json.loads(line) for line in CORPUS.read_text(encoding="utf-8").splitlines()]
@@ -93,7 +96,7 @@ def build() -> dict[str, int]:
             metas.append({"doc_id": d["id"], "title": d["title"], "url": d["url"],
                           "source": d["source"], "chunk": i})  # fmt: skip
     client = chromadb.PersistentClient(path=str(DB))
-    for name in (REFERENCE, PROJECT, "aurora_corpus"):  # aurora_corpus: the old single collection
+    for name in (REFERENCE, PROJECT, "aurora_corpus"):  # aurora_corpus = old version, delete it too
         try:
             client.delete_collection(name)
         except Exception:
@@ -112,8 +115,7 @@ def build() -> dict[str, int]:
 
 def search(query: str, k: int = 6, name: str = REFERENCE, sources: list[str] | None = None,
            emb: list[float] | None = None) -> list[dict]:  # fmt: skip
-    """Top-`k` chunks of collection `name` for `query` (cosine similarity), optionally limited
-    to `sources`."""
+    """top k chunks for a query from one collection (can limit it to some sources)"""
     where = {"source": {"$in": sources}} if sources else None
     col = collection(name)
     n = min(k, col.count())

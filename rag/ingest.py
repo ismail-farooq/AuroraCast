@@ -1,14 +1,15 @@
-"""Collect the chatbot's reference corpus into data/raw/rag/ (gitignored) as JSONL documents.
+"""collects all the documents the chatbot can search and saves them to
+data/raw/rag/corpus.jsonl.
 
-Sources (reachability checked in reports/source_check.md; each run records status again in
-data/raw/rag/ingest_status.json):
-- SWPC: NOAA space weather scales explanation, glossary (HTML pages), current alerts, forecast
-  discussion and 3-day forecast (live products: re-run ingest to refresh them);
-- NASA DONKI CME analysis notes (local raw files from `make data`, 2010 on);
-- this project's own documentation: model card notes, evaluation, inference checks, README.
-No papers: the paper list awaits approval at gate 5.
+what goes in:
+- SWPC pages: the NOAA scales page, the glossary, current alerts, forecast discussion
+  and 3 day forecast (the live ones go out of date, rerun this to refresh)
+- DONKI CME notes (from the files make data downloads, 2010 onwards)
+- our own docs: model card, model card notes, evaluation, sensitivity checks, README
+no research papers for now.
+also saves ingest_status.json saying what worked.
 
-Usage: python -m rag.ingest
+run: python -m rag.ingest
 """
 
 from __future__ import annotations
@@ -42,15 +43,15 @@ PROJECT_DOCS = {
 
 
 def html_text(html: str | bytes) -> str:
-    """Main text of an SWPC page: drop scripts, navigation, header and footer."""
+    """gets the main text out of an SWPC web page (removes menus, scripts, footer etc)"""
     soup = BeautifulSoup(html, "html.parser")
     for t in soup(["script", "style", "nav", "header", "footer", "noscript", "form"]):
         t.decompose()
-    # SWPC (Drupal): the page body is in .region-content; #main-content is an empty anchor
+    # the actual content on SWPC pages is in .region-content
     main = soup.select_one(".region-content") or soup.find("main") or soup.body or soup
     text = main.get_text("\n")
     text = re.sub(r"\n\s*\n+", "\n\n", re.sub(r"[ \t ]+", " ", text)).strip()
-    # SWPC writes "G 3" (as a table label on its own line); people write "G3"
+    # SWPC writes "G 3" but people search "G3"
     return re.sub(r"(?m)^([GSR]) (\d)$", r"\1\2", text)
 
 
@@ -58,15 +59,15 @@ SCALE_KIND = {"G": "Geomagnetic Storms", "S": "Solar Radiation Storms", "R": "Ra
 
 
 def split_scales(text: str, title: str, url: str) -> list[dict]:
-    """The NOAA scales page as one document per level (G1-G5, S1-S5, R1-R5) plus the
-    introduction, so that a level's effects, physical measure and frequency stay together."""
+    """splits the NOAA scales page into one document per level (G1-G5, S1-S5, R1-R5) + the
+    intro, so everything about a level stays in one chunk"""
     marks = list(re.finditer(r"(?m)^([GSR][1-5])$", text))
     docs = [{"id": "swpc_scales:intro", "title": title, "url": url, "source": "swpc_scales",
              "text": text[: marks[0].start()] if marks else text}]  # fmt: skip
     for i, m in enumerate(marks):
         end = marks[i + 1].start() if i + 1 < len(marks) else len(text)
         body = text[m.end() : end]
-        for h in SCALE_KIND.values():  # drop the next section's heading
+        for h in SCALE_KIND.values():  # cut off the next section's heading
             body = body.split(h)[0]
         lvl = m.group(1)
         kind = SCALE_KIND[lvl[0]]
@@ -77,6 +78,7 @@ def split_scales(text: str, title: str, url: str) -> list[dict]:
 
 
 def fetch_web() -> tuple[list[dict], dict]:
+    """downloads the SWPC pages. returns the docs + whether each one worked"""
     docs, status = [], {}
     s = io.session()
     for key, (title, url) in WEB.items():
@@ -89,7 +91,7 @@ def fetch_web() -> tuple[list[dict], dict]:
                                  "title": f"SWPC {a['product_id']} {a['issue_datetime']}",
                                  "url": url, "source": key, "text": a["message"].strip()})  # fmt: skip
             else:
-                # decode HTML from bytes so BeautifulSoup uses the page's declared charset
+                # pass bytes so beautifulsoup gets the encoding right
                 text = r.text if url.endswith(".txt") else html_text(r.content)
                 if key == "swpc_scales":
                     docs += split_scales(text, title, url)
@@ -104,6 +106,7 @@ def fetch_web() -> tuple[list[dict], dict]:
 
 
 def donki_notes() -> list[dict]:
+    """one doc per DONKI CME that has a proper note (40+ characters)"""
     docs = []
     for p in sorted((io.RAW / "cme" / "donki").glob("donki_cme_*.json")):
         for r in json.loads(p.read_text(encoding="utf-8") or "[]"):
@@ -118,6 +121,7 @@ def donki_notes() -> list[dict]:
 
 
 def project_docs() -> tuple[list[dict], dict]:
+    """reads our own reports/README. returns the docs + which ones were found"""
     docs, status = [], {}
     for key, (title, rel) in PROJECT_DOCS.items():
         p = ROOT / rel
@@ -129,6 +133,7 @@ def project_docs() -> tuple[list[dict], dict]:
 
 
 def main() -> None:
+    """builds corpus.jsonl and ingest_status.json"""
     OUT.mkdir(parents=True, exist_ok=True)
     web, st_web = fetch_web()
     proj, st_proj = project_docs()

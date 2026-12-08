@@ -1,6 +1,6 @@
-// Live data from the FastAPI service (api/main.py, base URL from VITE_API_URL), or the same
-// responses as static JSON files (api/export.py, published by GitHub Actions; base URL from
-// VITE_DATA_URL). Static mode has no chat.
+// gets the real data. either from the FastAPI server (VITE_API_URL) or from the static
+// json files github actions publishes (VITE_DATA_URL, made by api/export.py).
+// static mode has no chatbot since theres no server
 import type { ChatReply, ChatTurn, Conditions, DataSource, Frame, FrameId, KpForecastPoint, OvalCell, OvalGrid } from './types'
 
 interface ApiAge {
@@ -20,7 +20,7 @@ interface ApiPoint {
   hi: number
 }
 
-/** API path -> static file name (same mapping as api/export.py FILES). */
+/** api path -> static file name. has to match FILES in api/export.py */
 export const STATIC_FILES: Record<string, string> = {
   '/api/health': 'health.json',
   '/api/conditions': 'conditions.json',
@@ -32,12 +32,14 @@ export const STATIC_FILES: Record<string, string> = {
   '/api/model': 'model.json',
 }
 
+/** DataSource that reads from the API or the static files */
 export class ApiSource implements DataSource {
   isMock = false
   name: string
   chat?: (message: string, history: ChatTurn[]) => Promise<ChatReply>
   private base: string
   private staticFiles: boolean
+  /** base = api or static files url. chat only gets turned on for the api */
   constructor(base: string, opts: { staticFiles?: boolean } = {}) {
     this.base = base.replace(/\/$/, '')
     this.staticFiles = opts.staticFiles ?? false
@@ -45,33 +47,36 @@ export class ApiSource implements DataSource {
     if (!this.staticFiles) this.chat = (message, history) => this.postChat(message, history)
   }
 
-  /** URL for an API path; in static mode the published file for it. */
+  /** full url for an api path (or its json file in static mode) */
   url(path: string): string {
     if (!this.staticFiles) return `${this.base}${path}`
     const file = STATIC_FILES[path]
     if (!file) throw new Error(`${path}: not in the static forecast files`)
-    // GitHub's raw file server caches for 5 min; a per-minute query key gets a new upload
-    // within a minute while still letting the CDN share one copy per minute between visitors
+    // github caches files for 5 min, adding the current minute to the url gets around that
+    // but everyone still shares the same copy within a minute
     return `${this.base}/${file}?m=${Math.floor(Date.now() / 60_000)}`
   }
 
+  /** fetch + parse json, throws on errors */
   private async get<T>(path: string): Promise<T> {
     const r = await fetch(this.url(path))
     if (!r.ok) throw new Error(`${path}: HTTP ${r.status} ${await r.text()}`)
     return (await r.json()) as T
   }
 
-  /** Static files carry the age at export time: recompute it from observedAt. */
+  /** static files have the age from when they were made, so work it out again */
   private age(a: ApiAge): ApiAge {
     if (!this.staticFiles || !a.observedAt) return { observedAt: a.observedAt, ageSeconds: a.ageSeconds, source: a.source }
     return { observedAt: a.observedAt, ageSeconds: (Date.now() - Date.parse(a.observedAt)) / 1000, source: a.source }
   }
 
+  /** current solar wind, kp, dst */
   async conditions(): Promise<Conditions> {
     const c = await this.get<Conditions & { age: ApiAge }>('/api/conditions')
     return { ...c, age: this.age(c.age) }
   }
 
+  /** kp forecast points, with the last real kp added at the start */
   async kpForecast(): Promise<KpForecastPoint[]> {
     const [f, c] = await Promise.all([
       this.get<{ points: ApiPoint[] }>('/api/forecast/kp'),
@@ -93,11 +98,13 @@ export class ApiSource implements DataSource {
     return pts
   }
 
+  /** which maps are available (now, and lead if we have it) */
   async frames(): Promise<Frame[]> {
     const h = await this.get<{ frames: FrameId[]; frameTimes: Record<string, string> }>('/api/health')
     return h.frames.map((id) => ({ id, validAt: h.frameTimes[id] }))
   }
 
+  /** the aurora map for a frame, turned from rows into cell objects */
   async oval(frame: FrameId): Promise<OvalGrid> {
     const o = await this.get<{
       validAt: string
@@ -121,7 +128,7 @@ export class ApiSource implements DataSource {
       time: o.validAt,
       frame,
       cells,
-      // longitudes where the predicted flux never reaches the threshold have no boundary
+      // skip longitudes with no edge (flux never gets high enough there)
       boundary: o.boundary.filter((b) => b.lat !== null).map((b) => ({ lon: b.lon, lat: b.lat as number, latLo: b.latLo, latHi: b.latHi })),
       boundaryNote: o.boundaryDefinition,
       kpLevel: o.kpLevel,
@@ -130,6 +137,7 @@ export class ApiSource implements DataSource {
     }
   }
 
+  /** sends a message to the chatbot, last 10 messages go as history */
   private async postChat(message: string, history: ChatTurn[]): Promise<ChatReply> {
     const r = await fetch(`${this.base}/api/chat`, {
       method: 'POST',

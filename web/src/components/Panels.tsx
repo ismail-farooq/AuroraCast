@@ -1,9 +1,11 @@
+// all the side panels: where to look, observer, forecast chart, solar wind and the chatbot
 import { type CSSProperties, type FormEvent, useState } from 'react'
 import type { ChatReply, ChatTurn, Conditions, DataSource, Frame, FrameId, KpForecastPoint } from '../lib/types'
 import { cssRgb } from '../lib/colorLut'
 import { type ObserverAnswer, VISIBLE_5577_R } from '../lib/observer'
 import type { Summary } from '../lib/summary'
 
+/** seconds -> "45 s old" / "3 min old" / "1.5 h old" */
 export function age(seconds: number | null): string {
   if (seconds === null) return 'age unknown'
   if (seconds < 120) return `${Math.round(seconds)} s old`
@@ -11,8 +13,10 @@ export function age(seconds: number | null): string {
   return `${(seconds / 3600).toFixed(1)} h old`
 }
 
+// number with d decimals + unit, or a dash if theres no value
 const fmt = (v: number | null, d = 1, unit = '') => (v === null ? '–' : `${v.toFixed(d)}${unit}`)
 
+/** current solar wind numbers (bz goes orange/red when its southward) */
 export function ConditionsPanel({ c }: { c: Conditions | null }) {
   if (!c) return <section className="card">Loading conditions…</section>
   const bz = c.bzGsmNt
@@ -55,7 +59,7 @@ export function ConditionsPanel({ c }: { c: Conditions | null }) {
   )
 }
 
-/** Kp forecast: next hour, and the maximum Kp in each of the next three days, with 90% intervals. */
+/** little svg chart of the kp forecast: next hour + max kp for the next 3 days, with ranges */
 export function KpChart({ pts }: { pts: KpForecastPoint[] }) {
   if (!pts.length) return null
   const W = 300
@@ -100,6 +104,7 @@ export function KpChart({ pts }: { pts: KpForecastPoint[] }) {
   )
 }
 
+/** now / ahead buttons for the map + the kp chart */
 export function ForecastPanel(props: { pts: KpForecastPoint[]; frames: Frame[]; frame: FrameId; setFrame: (f: FrameId) => void; time: Date }) {
   const lead = props.frames.find((f) => f.id === 'lead')
   const now = props.frames.find((f) => f.id === 'now')
@@ -138,7 +143,7 @@ export function ForecastPanel(props: { pts: KpForecastPoint[]; frames: Frame[]; 
   )
 }
 
-/** The predicted aurora color as a colored pill: glowing dot + line name. */
+/** small pill showing the predicted color (dot + Red/Green) */
 function ColorChip({ rgb, red, big = false }: { rgb: [number, number, number]; red: boolean; big?: boolean }) {
   return (
     <span className={`color-chip${big ? ' big' : ''}`} style={{ '--chip': cssRgb(rgb) } as CSSProperties}>
@@ -149,6 +154,7 @@ function ColorChip({ rgb, red, big = false }: { rgb: [number, number, number]; r
   )
 }
 
+/** the "where to look" box with the best spots right now */
 export function WhereToLookPanel({ s, frameLabel }: { s: Summary | null; frameLabel: string }) {
   const kR = (r: number) => (r >= 1000 ? `${(r / 1000).toFixed(1)} kR` : `${Math.round(r / 10) * 10} R`)
   const ll = (lat: number, lon: number) =>
@@ -199,17 +205,19 @@ export function WhereToLookPanel({ s, frameLabel }: { s: Summary | null; frameLa
   )
 }
 
-// Brightness meter range (eye-weighted rayleigh, log scale) and the naked-eye threshold mark
+// brightness bar goes from 10 R to 30 kR on a log scale
 const METER_MIN_R = 10
 const METER_MAX_R = 30_000
+// where r sits on the bar (0-1)
 const meterPos = (r: number) =>
   Math.min(1, Math.max(0, Math.log10(r / METER_MIN_R) / Math.log10(METER_MAX_R / METER_MIN_R)))
 
+/** rayleigh as "450 R" or "2.3 kR" */
 function fmtR(r: number): string {
   return r >= 1000 ? `${(r / 1000).toFixed(1)} kR` : `${Math.round(r)} R`
 }
 
-/** Headline, sub-line and status class for an observer answer. */
+/** the big title + line under it for the observer box, and which color style to use */
 function observerHeadline(a: ObserverAnswer): { title: string; sub: string; tone: string } {
   if (a.darkness === 'daylight') return { title: 'Not visible', sub: 'The sun is up here', tone: 'off' }
   if (a.verdict !== 'not visible') {
@@ -224,6 +232,7 @@ function observerHeadline(a: ObserverAnswer): { title: string; sub: string; tone
   return { title: 'Not visible', sub: 'No predicted aurora above the horizon', tone: 'off' }
 }
 
+/** observer box: can you see it from where you clicked */
 export function ObserverPanel({ a }: { a: ObserverAnswer | null }) {
   if (!a) {
     return (
@@ -286,10 +295,12 @@ export function ObserverPanel({ a }: { a: ObserverAnswer | null }) {
   )
 }
 
+/** the chatbot box */
 export function ChatPanel({ source }: { source: DataSource }) {
   const [turns, setTurns] = useState<(ChatTurn & { reply?: ChatReply; error?: string })[]>([])
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(false)
+  // sends the message and adds the reply (or error) to the chat
   const send = async (e: FormEvent) => {
     e.preventDefault()
     const msg = text.trim()

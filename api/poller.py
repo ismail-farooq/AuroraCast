@@ -1,14 +1,14 @@
-"""The single live-feed poller (CLAUDE.md, 2026-11-25: one poller only).
+"""the poller - fetches the live feeds every minute and writes the snapshot file.
 
-Every POLL_S seconds it refreshes the feeds that are due (`aurora.serve.FEEDS`), builds
-features and predictions with `aurora.serve`, and writes one snapshot atomically. FastAPI
-workers only read that file. Run it as its own process:
+theres only ever one of these running, the API workers just read the file it writes
+(so we dont hit SWPC once per worker). every 60 s it refreshes whatever feeds are due,
+runs the models (aurora.serve) and saves the snapshot.
 
-    python -m api.poller            # loop forever
-    python -m api.poller --once     # one cycle (smoke test)
-    python -m api.poller --fixtures tests/fixtures/live --once   # offline, recorded feeds
+    python -m api.poller            # run forever
+    python -m api.poller --once     # just once, to test
+    python -m api.poller --fixtures tests/fixtures/live --once   # offline with saved feeds
 
-If the stack runs as one process, `api.main` starts `run_forever` in its lifespan instead
+if everything runs as one process instead, api.main starts it itself
 (AURORA_EMBED_POLLER=1, uvicorn --workers 1).
 """
 
@@ -30,10 +30,11 @@ log = logging.getLogger("aurora.poller")
 
 
 class Poller:
-    """Feed cache + model bundle; `cycle()` refreshes due feeds and rewrites the snapshot."""
+    """holds the feed data and the models. cycle() does one round"""
 
     def __init__(self, fetch=None, bundle: serve.Bundle | None = None, out: Path = SNAPSHOT,
                  clock=serve.now_utc) -> None:  # fmt: skip
+        """loads the models (and the fetcher, internet by default)"""
         self.state = serve.LiveState(fetch or serve.HttpFetcher())
         self.bundle = bundle or serve.load_bundle()
         self.out = Path(out)
@@ -41,11 +42,12 @@ class Poller:
         self.last_error: str | None = None
 
     def cycle(self) -> dict | None:
+        """refreshes due feeds, builds a new snapshot and saves it. None if it failed"""
         now = self.clock()
         self.state.refresh(now)
         try:
             snap = serve.build_snapshot(self.state, self.bundle, now)
-        except Exception as exc:  # keep serving the previous snapshot; report the failure
+        except Exception as exc:  # old snapshot stays, just log the error
             self.last_error = f"{type(exc).__name__}: {exc}"
             log.exception("snapshot failed; previous snapshot kept")
             return None
@@ -60,7 +62,7 @@ class Poller:
 def run_forever(
     poller: Poller, stop: threading.Event | None = None, period_s: int = POLL_S
 ) -> None:
-    """Run cycles every `period_s` seconds (aligned to the period) until `stop` is set."""
+    """runs cycle() every period_s seconds until stop is set"""
     stop = stop or threading.Event()
     while not stop.is_set():
         t0 = time.monotonic()
@@ -69,6 +71,7 @@ def run_forever(
 
 
 def main(argv: list[str] | None = None) -> None:
+    """command line entry"""
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--once", action="store_true", help="run one cycle and exit")
     ap.add_argument("--fixtures", type=Path, help="read recorded feeds from this directory")

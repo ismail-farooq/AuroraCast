@@ -1,5 +1,5 @@
-# Aurora Forecast task runner. Requires GNU make (Windows: `choco install make`).
-# Works from Git Bash / WSL / Linux / macOS.
+# shortcuts for setup, data, training, running the app etc
+# needs GNU make (on windows: choco install make), works in git bash / wsl / linux / mac
 
 ifeq ($(OS),Windows_NT)
   PY := .venv/Scripts/python.exe
@@ -7,7 +7,7 @@ else
   PY := .venv/bin/python
 endif
 
-# only the executed .ipynb files are in git (2026-11-27); the jupytext .py pairs are local
+# only the run .ipynb files are in git, the jupytext .py versions are kept locally
 NOTEBOOK_IPYNB = $(filter-out %.kpdst.ipynb,$(wildcard notebooks/[0-9][0-9]_*.ipynb))
 
 .PHONY: help lock setup check-sources data notebook-sources notebooks train api poller poller-once deploy-manifest web test lint clean

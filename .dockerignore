@@ -1,4 +1,4 @@
-# Allowlist: only what the image needs. The data folders hold hundreds of GB.
+# ignore everything then only let in what the image needs, data folders are hundreds of GB
 **
 
 !requirements.txt
@@ -14,7 +14,7 @@ web/node_modules/
 web/dist/
 web/.env*
 
-# models: the deploy manifest, the 37 files it lists, the analog library
+# models: the manifest, the 37 files in it and the analog library
 !models/deploy_manifest.json
 !models/analog_library.parquet
 !models/eval/flux_B_eavg_lgb.txt
@@ -55,7 +55,7 @@ web/.env*
 !models/eval/kpdst_kp_max_d3_cqr_lo.txt
 !models/eval/kpdst_kp_max_d3_lgb.txt
 
-# chatbot corpus (indexed during the build)
+# chatbot corpus, gets indexed during the build
 !data/raw/rag/corpus.jsonl
 
 **/__pycache__

@@ -1,17 +1,15 @@
-"""50-question chatbot evaluation (rag/eval/questions.jsonl).
+"""tests the chatbot on 50 questions (rag/eval/questions.jsonl).
 
-Metrics:
-- routing accuracy: project vs general questions (`rag.route.is_project_question`);
-- retrieval hit rate@3 and @6: an expected document is among the chunks shown to the LLM;
-- tool selection accuracy: the expected tool was called (tool questions) / no tool was called
-  (all other questions);
-- citation validity: every [n] in the answer points at a retrieved chunk;
-- faithfulness (automatic proxy): share of numbers in the answer that also appear in the
-  question, the retrieved chunks or the tool outputs (compared after rounding to the answer's
-  precision). An answer is "fully supported" if all its numbers are.
+what it checks:
+- routing: did it treat project vs general questions right
+- hit rate @3 and @6: was the right document in the chunks the LLM got
+- tool selection: did it call the right tool (or no tool when it didnt need one)
+- citations: does every [n] point to a real chunk
+- faithfulness (rough check): how many numbers in the answer also show up in the
+  question, the chunks or the tool output. if all of them do its "fully supported"
 
-Usage: python -m rag.eval.run_eval [--model openai/gpt-oss-120b] [--retrieval-only]
-Writes reports/rag_eval_<model>.md and .json.
+run: python -m rag.eval.run_eval [--model openai/gpt-oss-120b] [--retrieval-only]
+saves reports/rag_eval_<model>.md and .json
 """
 
 from __future__ import annotations
@@ -31,7 +29,7 @@ NUM = re.compile(r"(?<![\w.])[-+−]?\d+(?:[.,]\d+)?(?![\w])")
 
 
 def numbers(text: str) -> list[str]:
-    """Numeric tokens (thousands separators removed, unicode minus normalised)."""
+    """finds all the numbers in a text (handles 1,000 and the unicode minus sign)"""
     out = []
     for m in NUM.finditer(text):
         t = m.group().replace("−", "-")
@@ -41,7 +39,7 @@ def numbers(text: str) -> list[str]:
 
 
 def supported(n: str, context_nums: set[float]) -> bool:
-    """True if number `n` (as written) matches a context number at the answer's precision."""
+    """True if the number matches one in the context (after rounding to the same decimals)"""
     try:
         v = float(n)
     except ValueError:
@@ -51,17 +49,19 @@ def supported(n: str, context_nums: set[float]) -> bool:
 
 
 def hit(docs: list[str], retrieved: list[dict], k: int) -> bool:
+    """True if any expected doc is in the top k retrieved"""
     ids = [h["doc_id"] for h in retrieved[:k]]
-    # "donki" / "swpc_scales:" match any document with that prefix
+    # "donki" or "swpc_scales:" match any doc starting with that
     return any(i == d or (d == "donki" and i.startswith("donki:"))
                or (d.endswith(":") and i.startswith(d)) for d in docs for i in ids)  # fmt: skip
 
 
 def ask(q: str, client, model: str) -> tuple[C.ChatResult | None, str | None]:
+    """asks the chatbot, waits and retries if groq rate limits us"""
     for attempt in range(6):
         try:
             return C.answer(q, client=client, model=model), None
-        except Exception as exc:  # rate limits: back off and retry
+        except Exception as exc:  # rate limited, wait and try again
             msg = f"{type(exc).__name__}: {exc}"
             if attempt == 5 or ("429" not in msg and "rate" not in msg.lower()):
                 return None, msg[:300]
@@ -70,6 +70,7 @@ def ask(q: str, client, model: str) -> tuple[C.ChatResult | None, str | None]:
 
 
 def main(argv: list[str] | None = None) -> None:
+    """runs all the questions and writes the report"""
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", default=C.DEFAULT_MODEL)
     ap.add_argument("--retrieval-only", action="store_true")
@@ -88,7 +89,7 @@ def main(argv: list[str] | None = None) -> None:
         row["retrieved"] = [h["doc_id"] for h in hits]
         if not a.retrieval_only:
             r, err = ask(q["q"], client, a.model)
-            if err:  # an errored answer fails tool selection and faithfulness
+            if err:  # errors count as a fail
                 row["error"] = err
                 row["tool_ok"] = False
             if r is not None:
@@ -116,6 +117,7 @@ def main(argv: list[str] | None = None) -> None:
               f"{' ERROR ' + row['error'][:80] if 'error' in row else ''}", flush=True)  # fmt: skip
 
     def rate(key, sel=lambda r: True):
+        """fraction of True for a metric + how many questions it covers"""
         v = [r[key] for r in rows if key in r and sel(r)]
         return (sum(v) / len(v), len(v)) if v else (float("nan"), 0)
 

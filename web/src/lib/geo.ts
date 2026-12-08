@@ -1,25 +1,25 @@
-// Sphere geometry, sun position and visibility range. The Python originals are in
-// src/aurora/color.py (sun_elevation_deg, max_ground_range_km). These ports exist only because
-// the globe needs them per frame in the browser. The API stays the source of truth for
-// visibility answers.
+// globe maths: lat/lon <-> 3d, distances, bearings, where the sun is.
+// some of these are copies of the python ones in src/aurora/color.py, theyre here because
+// the globe needs them every frame in the browser
 import * as THREE from 'three'
 
 export const R_EARTH_KM = 6371
 const DEG = Math.PI / 180
 
-/** lat/lon (deg) -> unit vector in three.js space (y up, lon 0 at +z, east toward +x). */
+/** lat/lon -> 3d point on the globe (y is up, lon 0 faces +z) */
 export function latLonToVec3(lat: number, lon: number, r = 1): THREE.Vector3 {
   const phi = lat * DEG
   const lam = lon * DEG
   return new THREE.Vector3(r * Math.cos(phi) * Math.sin(lam), r * Math.sin(phi), r * Math.cos(phi) * Math.cos(lam))
 }
 
+/** 3d point -> lat/lon (opposite of latLonToVec3) */
 export function vec3ToLatLon(v: THREE.Vector3): { lat: number; lon: number } {
   const n = v.clone().normalize()
   return { lat: Math.asin(n.y) / DEG, lon: Math.atan2(n.x, n.z) / DEG }
 }
 
-/** Great-circle distance in km. */
+/** distance between two points in km */
 export function distanceKm(lat1: number, lon1: number, lat2: number, lon2: number): number {
   const a =
     Math.sin(((lat2 - lat1) * DEG) / 2) ** 2 +
@@ -27,7 +27,7 @@ export function distanceKm(lat1: number, lon1: number, lat2: number, lon2: numbe
   return 2 * R_EARTH_KM * Math.asin(Math.min(1, Math.sqrt(a)))
 }
 
-/** Initial bearing from point 1 to point 2, degrees clockwise from north. */
+/** direction from point 1 to point 2 in degrees (0 = north, 90 = east) */
 export function bearingDeg(lat1: number, lon1: number, lat2: number, lon2: number): number {
   const y = Math.sin((lon2 - lon1) * DEG) * Math.cos(lat2 * DEG)
   const x =
@@ -35,19 +35,20 @@ export function bearingDeg(lat1: number, lon1: number, lat2: number, lon2: numbe
   return (Math.atan2(y, x) / DEG + 360) % 360
 }
 
+/** degrees -> compass direction like NNE */
 export function compass(bearing: number): string {
   const names = ['N', 'NNE', 'NE', 'ENE', 'E', 'ESE', 'SE', 'SSE', 'S', 'SSW', 'SW', 'WSW', 'W', 'WNW', 'NW', 'NNW']
   return names[Math.round(bearing / 22.5) % 16]
 }
 
-/** Ground distance to the sub-point of an emission at height h seen at elevation el. */
+/** how far away aurora at height h can be and still be above minElevDeg on your horizon */
 export function maxGroundRangeKm(hKm: number, minElevDeg = 0): number {
   const e = minElevDeg * DEG
   const theta = Math.acos((R_EARTH_KM * Math.cos(e)) / (R_EARTH_KM + hKm)) - e
   return R_EARTH_KM * theta
 }
 
-/** Elevation (deg) of a point at height h above the sub-point, seen from ground distance d. */
+/** how high in the sky (deg) something at height h looks from d km away */
 export function elevationDeg(hKm: number, dKm: number): number {
   const theta = dKm / R_EARTH_KM
   const r = R_EARTH_KM + hKm
@@ -56,7 +57,7 @@ export function elevationDeg(hKm: number, dKm: number): number {
   return Math.atan2(y, x) / DEG
 }
 
-/** NOAA low-precision solar position: subsolar latitude/longitude (deg) at a UTC time. */
+/** where the sun is straight overhead right now (NOAA's simple formula) */
 export function subsolarPoint(t: Date): { lat: number; lon: number } {
   const year = t.getUTCFullYear()
   const start = Date.UTC(year, 0, 1)
@@ -70,12 +71,13 @@ export function subsolarPoint(t: Date): { lat: number; lon: number } {
     0.006918 - 0.399912 * Math.cos(g) + 0.070257 * Math.sin(g) - 0.006758 * Math.cos(2 * g) +
     0.000907 * Math.sin(2 * g) - 0.002697 * Math.cos(3 * g) + 0.00148 * Math.sin(3 * g)
   const minutes = (doy - Math.floor(doy)) * 1440
-  // solar noon where true solar time = 720 min: lon = (720 - minutes - eqtime) / 4
+  // longitude where its exactly noon
   let lon = (720 - minutes - eqtime) / 4
   lon = ((lon + 540) % 360) - 180
   return { lat: decl / DEG, lon }
 }
 
+/** how high the sun is (deg) at a place and time, negative = below the horizon */
 export function sunElevationDeg(t: Date, lat: number, lon: number): number {
   const s = subsolarPoint(t)
   const cosz =

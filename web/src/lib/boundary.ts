@@ -1,9 +1,10 @@
-// Equatorward-boundary polylines for the globe: split at gaps, smooth, never fill in values.
+// turns the oval edge points into lines for the globe. splits at gaps and smooths,
+// but never makes up values where there arent any
 
 /**
- * Split boundary points (sorted by longitude, 1-deg steps) into runs without gaps, smooth each
- * run with a 7-point moving average (circular when the run covers all 360 deg), and return the
- * 3D polylines. Longitudes with no value (null) break the line: nothing is drawn there.
+ * splits the edge points (sorted by longitude, 1 deg apart) into pieces with no gaps.
+ * a null latitude breaks the line so nothing gets drawn there. also joins the first and
+ * last piece if they meet at the dateline
  */
 export function boundaryRuns(lons: number[], lats: (number | null)[]): { lon: number; lat: number }[][] {
   const runs: { lon: number; lat: number }[][] = []
@@ -18,7 +19,7 @@ export function boundaryRuns(lons: number[], lats: (number | null)[]): { lon: nu
     if (v !== null) cur.push({ lon: lons[i], lat: v })
   }
   if (cur.length) runs.push(cur)
-  // join the last and first runs across the dateline (179.5 -> -179.5)
+  // stick the last and first pieces together across the dateline
   if (runs.length > 1) {
     const f = runs[0], l = runs[runs.length - 1]
     if (Math.abs(f[0].lon + 180 - 0.5) < 1e-6 && Math.abs(l[l.length - 1].lon - 179.5) < 1e-6) {
@@ -29,6 +30,7 @@ export function boundaryRuns(lons: number[], lats: (number | null)[]): { lon: nu
   return runs
 }
 
+/** 7 point moving average of the latitudes (wraps around if the line goes all the way round) */
 export function smoothRun(run: { lon: number; lat: number }[], circular: boolean): number[] {
   const v = run.map((p) => p.lat)
   return v.map((_, i) => {

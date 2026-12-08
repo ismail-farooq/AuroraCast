@@ -1,4 +1,9 @@
-"""Unsupervised tools: EOF/PCA of oval maps and solar-wind regime clustering."""
+"""unsupervised stuff for notebook 05 + the chatbot.
+
+- EOF (basically PCA) on oval maps to find the main shapes the oval takes
+- k-means helpers for grouping solar wind conditions into regimes
+- a small library of past storms so we can find ones that looked like right now
+"""
 
 from __future__ import annotations
 
@@ -10,21 +15,21 @@ import pandas as pd
 
 @dataclass
 class EOF:
-    """Area-weighted EOF decomposition of maps (n_samples x n_points).
+    """EOF / PCA of a stack of maps (n_samples x n_points).
 
-    Maps are centred on their mean and each point is weighted by sqrt(cos(MLat)) so that
-    variance is proportional to area. `modes` are returned unweighted (map units per unit PC);
-    PCs are standardised to unit variance, so a mode map shows a 1-sigma anomaly.
+    each point gets weighted by sqrt(cos(mlat)) so big cells near the equator count more
+    than tiny ones near the pole. pcs are scaled to variance 1 so a mode map = a 1 sigma change.
     """
 
     mean: np.ndarray
     modes: np.ndarray  # (n_modes, n_points)
     pcs: np.ndarray  # (n_samples, n_modes)
-    var_frac: np.ndarray  # fraction of total weighted variance per mode
+    var_frac: np.ndarray  # how much of the variance each mode explains
     w: np.ndarray
 
     @classmethod
     def fit(cls, maps: np.ndarray, mlat: np.ndarray, n_modes: int = 6) -> EOF:
+        """does the SVD on the weighted maps and keeps the first n_modes"""
         x = np.asarray(maps, dtype="float64")
         mean = np.nanmean(x, axis=0)
         a = np.nan_to_num(x - mean)
@@ -38,17 +43,18 @@ class EOF:
         return cls(mean=mean, modes=modes, pcs=pcs, var_frac=var[:k], w=w)
 
     def project(self, maps: np.ndarray) -> np.ndarray:
-        """Standardised PCs of new maps."""
+        """gets the pcs for new maps"""
         a = np.nan_to_num(np.asarray(maps, float) - self.mean) * self.w
         mw = self.modes * self.w
         return a @ mw.T / np.sum(mw**2, axis=1)
 
     def reconstruct(self, pcs: np.ndarray) -> np.ndarray:
+        """builds maps back from pcs (mean + pcs x modes)"""
         return self.mean + np.asarray(pcs) @ self.modes
 
 
 def standardize(df: pd.DataFrame) -> tuple[np.ndarray, pd.Series, pd.Series]:
-    """Z-scores of the columns (NaN rows must be removed first); returns X, means, stds."""
+    """z-scores every column, returns X, means, stds. drop NaN rows before calling this"""
     mu, sd = df.mean(), df.std().replace(0, 1)
     return ((df - mu) / sd).to_numpy(dtype="float64"), mu, sd
 
@@ -56,8 +62,8 @@ def standardize(df: pd.DataFrame) -> tuple[np.ndarray, pd.Series, pd.Series]:
 def kmeans_select(
     X: np.ndarray, ks: range = range(2, 9), sample: int = 20_000, seed: int = 0
 ) -> tuple[int, pd.DataFrame]:
-    """Choose k for k-means by silhouette score on a random sample. Returns best k and the
-    score table (k, silhouette, inertia)."""
+    """tries k-means for each k and picks the one with the best silhouette score
+    (on a random sample since silhouette is slow). returns best k + a table of scores"""
     from sklearn.cluster import KMeans
     from sklearn.metrics import silhouette_score
 
@@ -72,8 +78,8 @@ def kmeans_select(
 
 
 def relabel_by(labels: np.ndarray, score: np.ndarray) -> np.ndarray:
-    """Renumber cluster labels 0..k-1 in increasing order of the mean `score` per cluster
-    (noise label -1 is kept)."""
+    """renumbers clusters 0..k-1 so cluster 0 has the lowest average score etc.
+    noise (-1) stays -1"""
     lab = np.asarray(labels)
     ks = [k for k in np.unique(lab) if k >= 0]
     order = sorted(ks, key=lambda k: np.nanmean(np.asarray(score)[lab == k]))
@@ -82,8 +88,7 @@ def relabel_by(labels: np.ndarray, score: np.ndarray) -> np.ndarray:
 
 
 def weighted_spearman(a, b, w=None) -> float:
-    """Spearman rank correlation with sample weights (ranks unweighted, moments weighted);
-    rows with NaN in a, b or w are dropped."""
+    """spearman correlation but with sample weights. drops rows with NaNs"""
     a, b = pd.Series(np.asarray(a, float)), pd.Series(np.asarray(b, float))
     w = pd.Series(np.ones(len(a)) if w is None else np.asarray(w, float))
     ok = a.notna() & b.notna() & w.notna() & (w > 0)
@@ -99,7 +104,7 @@ def weighted_spearman(a, b, w=None) -> float:
 
 
 # --------------------------------------------------------------------------------------
-# Minimal analog storm library (chatbot tool `find_analog_storms`)
+# analog storms (used by the chatbot's find_analog_storms tool)
 # --------------------------------------------------------------------------------------
 ANALOG_FEATURES = [
     "bz_mean_6h",
@@ -112,7 +117,7 @@ ANALOG_FEATURES = [
     "b_max_24h",
     "kp_max_24h",
     "dst_last",
-]  # pre-onset conditions the live system has (hourly solar wind <= 24 h, Kp, Dst)
+]  # only stuff we also have live (solar wind up to 24h back, kp, dst)
 STORM_COLS = [
     "start",
     "end",
@@ -127,12 +132,11 @@ STORM_COLS = [
 
 @dataclass
 class AnalogLibrary:
-    """Past storms described by the conditions at their onset hour.
+    """list of past storms + what conditions looked like when each one started.
 
-    For each storm in the catalog, the vector is `ANALOG_FEATURES` at issue time = storm start
-    (hours that ended at or before the start, so nothing from the storm itself beyond the onset
-    hour). Features are standardised with the library's mean and std; similarity is Euclidean
-    distance in that space. Storms with any missing feature are left out.
+    features are taken at the storm start (only hours before it so no peeking). to compare,
+    everything is z-scored and we use plain euclidean distance. storms with missing
+    features are dropped.
     """
 
     storms: pd.DataFrame  # STORM_COLS + ANALOG_FEATURES
@@ -141,7 +145,7 @@ class AnalogLibrary:
 
     @classmethod
     def build(cls, catalog: pd.DataFrame, hourly: pd.DataFrame) -> AnalogLibrary:
-        """`catalog`: storm catalog (notebook 02); `hourly`: Kp/Dst feature table with `time`."""
+        """makes the library from the storm catalog (nb 02) and the hourly kp/dst feature table"""
         h = hourly.set_index("time")[ANALOG_FEATURES]
         x = h.reindex(pd.DatetimeIndex(catalog["start"])).reset_index(drop=True)
         s = pd.concat([catalog[STORM_COLS].reset_index(drop=True), x], axis=1).dropna(
@@ -151,8 +155,8 @@ class AnalogLibrary:
         return cls(storms=s, mean=s[ANALOG_FEATURES].mean(), std=s[ANALOG_FEATURES].std())
 
     def query(self, conditions: dict, k: int = 5) -> pd.DataFrame:
-        """The `k` storms whose onset conditions are closest to `conditions` (feature -> value;
-        missing features are ignored in the distance). Adds `distance` and `n_features`."""
+        """returns the k storms closest to the given conditions (dict of feature -> value).
+        missing features just get skipped. adds distance and n_features columns"""
         use = [c for c in ANALOG_FEATURES if conditions.get(c) is not None]
         if not use:
             raise ValueError("no analog features given")
@@ -163,10 +167,11 @@ class AnalogLibrary:
         return out.nsmallest(k, "distance").reset_index(drop=True)
 
     def save(self, path) -> None:
-        """Parquet with the storms; mean/std are recomputed on load (same rows)."""
+        """saves the storms to parquet. mean/std get recalculated when loading"""
         self.storms.to_parquet(path, index=False)
 
     @classmethod
     def load(cls, path) -> AnalogLibrary:
+        """loads a library saved with save()"""
         s = pd.read_parquet(path)
         return cls(storms=s, mean=s[ANALOG_FEATURES].mean(), std=s[ANALOG_FEATURES].std())

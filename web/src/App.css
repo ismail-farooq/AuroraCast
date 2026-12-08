@@ -263,7 +263,7 @@ input[type='range'] {
   background: #17324a;
   color: #fff;
 }
-/* ---- observer: the panel's headline card */
+/* observer card at the top of the panel */
 .observer-card {
   border-width: 2px;
   border-color: #23405e;
@@ -434,10 +434,10 @@ input[type='range'] {
   padding: 0 12px;
 }
 
-/* Mobile: globe on top, panel as a scrolling sheet below */
+/* mobile: globe on top, panel scrolls underneath */
 @media (max-width: 820px) {
   .where-wrap {
-    display: none; /* shown in the stacked panel instead (.where-mobile) */
+    display: none; /* shown in the mobile panel instead (.where-mobile) */
   }
   .where-mobile {
     display: block;
@@ -497,7 +497,7 @@ input[type='range'] {
   color: #9fd3ff;
 }
 
-/* ---- predicted aurora color as a pill (physics-derived estimate) */
+/* little pill showing the predicted aurora color (estimate from physics, not measured) */
 .color-chip {
   display: inline-flex;
   align-items: center;

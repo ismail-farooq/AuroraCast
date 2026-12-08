@@ -1,15 +1,14 @@
-// MOCK DATA: a synthetic auroral oval for building and testing the globe before the API
-// (Phase 8) and the models (Phase 4) exist. Nothing here is a forecast. The oval is a
-// hand-made parametric shape in a centered-dipole frame whose size grows with a made-up Kp
-// time series. Used only when VITE_API_URL is not set; the UI then shows a MOCK DATA badge.
+// MOCK DATA - fake aurora oval i made to build the globe before the API and models were done.
+// NOT a forecast. its just a shape that gets bigger with a made up kp.
+// only used when theres no VITE_API_URL / VITE_DATA_URL, and the site shows a MOCK DATA badge
 import type { Conditions, DataSource, Frame, FrameId, KpForecastPoint, OvalCell, OvalGrid } from '../lib/types'
 import { subsolarPoint } from '../lib/geo'
 
 const DEG = Math.PI / 180
-const POLE_LAT = 80.8 // approximate geomagnetic north pole (centered dipole), deg
+const POLE_LAT = 80.8 // roughly where the magnetic north pole is
 const POLE_LON = -72.7
 
-/** Centered-dipole magnetic latitude/longitude (deg). */
+/** lat/lon -> simple dipole magnetic lat/lon */
 export function toDipole(lat: number, lon: number): { mlat: number; mlon: number } {
   const p = POLE_LAT * DEG
   const dl = (lon - POLE_LON) * DEG
@@ -20,29 +19,31 @@ export function toDipole(lat: number, lon: number): { mlat: number; mlon: number
   return { mlat, mlon }
 }
 
-/** Made-up Kp storm: quiet 2.5, peaking near 6.7 about 18 h ahead. */
+/** fake kp: 2.5 normally, goes up to ~6.7 about 18 h from now */
 export function mockKp(h: number): number {
   return 2.5 + 4.2 * Math.exp(-(((h - 18) / 10) ** 2))
 }
 
+/** fake 90% range around mockKp, gets wider further ahead */
 export function mockKpBand(h: number): [number, number] {
   const k = mockKp(h)
   const w = 0.6 + 0.04 * h
   return [Math.max(0, k - w), Math.min(9, k + w)]
 }
 
-/** Synthetic precipitation at magnetic latitude |mlat| and magnetic local time. */
+/** fake flux and mean energy at a magnetic lat and mlt */
 function precip(absMlat: number, mlt: number, kp: number): { q: number; e: number } {
-  const night = (1 + Math.cos((2 * Math.PI * mlt) / 24)) / 2 // 1 at midnight, 0 at noon
+  const night = (1 + Math.cos((2 * Math.PI * mlt) / 24)) / 2 // 1 at midnight 0 at noon
   const eqBoundary = 67 - 1.9 * kp - 2.5 * night
   const width = 4 + 0.7 * kp + 2 * night
   const peak = eqBoundary + width / 2
   const q = (0.4 + 1.3 * kp) * (0.25 + 0.75 * night) * Math.exp(-(((absMlat - peak) / (width / 2.2)) ** 2))
   const dawn = (1 + Math.cos((2 * Math.PI * (mlt - 3)) / 24)) / 2
-  const e = 0.6 + 5.5 * dawn * night + 0.2 * kp // keV: harder near midnight-dawn, soft cusp at noon
+  const e = 0.6 + 5.5 * dawn * night + 0.2 * kp // keV, higher after midnight, low at noon
   return { q, e }
 }
 
+/** the fake oval as grid cells for a time and kp */
 export function mockOvalCells(t: Date, kp: number): OvalCell[] {
   const sun = subsolarPoint(t)
   const sunM = toDipole(sun.lat, sun.lon)
@@ -59,7 +60,7 @@ export function mockOvalCells(t: Date, kp: number): OvalCell[] {
   return cells
 }
 
-/** Equatorward edge of Q >= qMin for each geographic longitude (north and south). */
+/** bottom edge of the fake oval for each longitude, north and south */
 export function boundaryFromCells(cells: OvalCell[], qMin = 1.0): Map<string, number> {
   const out = new Map<string, number>()
   for (const c of cells) {
@@ -71,11 +72,13 @@ export function boundaryFromCells(cells: OvalCell[], qMin = 1.0): Map<string, nu
   return out
 }
 
+/** DataSource that returns the fake data */
 export class MockSource implements DataSource {
   name = 'MOCK (synthetic oval, not a forecast)'
   isMock = true
   private t0 = new Date()
 
+  /** made up solar wind numbers */
   async conditions(): Promise<Conditions> {
     const now = new Date()
     return {
@@ -94,6 +97,7 @@ export class MockSource implements DataSource {
     }
   }
 
+  /** fake kp forecast from mockKp */
   async kpForecast(): Promise<KpForecastPoint[]> {
     const at = (h: number) => new Date(this.t0.getTime() + h * 3600_000).toISOString()
     const pt = (h0: number, h1: number, kind: KpForecastPoint['kind']): KpForecastPoint => {
@@ -108,6 +112,7 @@ export class MockSource implements DataSource {
     return [pt(0, 3, 'observed'), pt(0, 1, 'hour'), pt(0, 24, 'day_max'), pt(24, 48, 'day_max'), pt(48, 72, 'day_max')]
   }
 
+  /** now + a lead map 45 min ahead */
   async frames(): Promise<Frame[]> {
     return [
       { id: 'now', validAt: this.t0.toISOString() },
@@ -115,6 +120,7 @@ export class MockSource implements DataSource {
     ]
   }
 
+  /** the fake oval map for a frame */
   async oval(frame: FrameId): Promise<OvalGrid> {
     const horizonH = frame === 'lead' ? 0.75 : 0
     const t = new Date(this.t0.getTime() + horizonH * 3600_000)
@@ -122,7 +128,7 @@ export class MockSource implements DataSource {
     const [lo, hi] = mockKpBand(horizonH)
     const cells = mockOvalCells(t, kp)
     const mid = boundaryFromCells(cells)
-    const bLo = boundaryFromCells(mockOvalCells(t, lo)) // smaller oval -> boundary at higher |lat|
+    const bLo = boundaryFromCells(mockOvalCells(t, lo)) // smaller oval so edge is further north
     const bHi = boundaryFromCells(mockOvalCells(t, hi))
     const boundary = [...mid.entries()].map(([key, lat]) => {
       const lon = Number(key.split(':')[1])

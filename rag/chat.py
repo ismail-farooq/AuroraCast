@@ -1,7 +1,8 @@
-"""Chat: retrieve corpus chunks, let the LLM call the forecast/analog tools, answer with
-numbered citations. The LLM runs on Groq. Model: `DEFAULT_MODEL` (openai/gpt-oss-120b, approved
-by the user 2026-11-27 after Groq stopped serving the planned Llama 3.3), overridable with
-AURORA_CHAT_MODEL (fallback if tool calls misbehave: qwen/qwen3.8-27b).
+"""one chatbot turn: find sources, let the LLM call the forecast tools if it wants, and
+answer with [1] [2] style citations.
+
+runs on groq with gpt-oss-120b (was going to be llama 3.3 but groq dropped it).
+change it with AURORA_CHAT_MODEL, qwen3.8-27b is the backup if tool calls break.
 """
 
 from __future__ import annotations
@@ -35,19 +36,23 @@ Rules:
 
 @dataclass
 class ChatResult:
+    """the answer + citations + tools used. retrieved and tool_results are only for the eval"""
+
     answer: str
     citations: list[dict] = field(default_factory=list)
     tool_calls: list[dict] = field(default_factory=list)
     model: str = ""
-    retrieved: list[dict] = field(default_factory=list)  # chunks shown to the LLM (eval only)
-    tool_results: list[str] = field(default_factory=list)  # tool outputs (eval only)
+    retrieved: list[dict] = field(default_factory=list)  # chunks the LLM saw
+    tool_results: list[str] = field(default_factory=list)  # what the tools returned
 
 
 def chat_model() -> str:
+    """which groq model to use"""
     return os.environ.get("AURORA_CHAT_MODEL", "").strip() or DEFAULT_MODEL
 
 
 def groq_client():
+    """groq client using GROQ_API_KEY from .env"""
     from groq import Groq
 
     from aurora import io
@@ -61,7 +66,7 @@ def groq_client():
 
 def answer(message: str, history: list[dict] | None = None, client=None, snap: dict | None = None,
            search=route.retrieve, model: str | None = None) -> ChatResult:  # fmt: skip
-    """One chat turn. `client` (Groq-compatible), `snap` and `search` are injectable for tests."""
+    """answers one message. client, snap and search can be swapped out for tests"""
     client = client or groq_client()
     model = model or chat_model()
     hits = search(message, K_CHUNKS)

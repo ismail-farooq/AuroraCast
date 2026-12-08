@@ -1,11 +1,12 @@
-"""Raw data acquisition and parsing.
+"""downloading and reading all the raw data (OMNI, GFZ, SILSO, LASCO, DONKI, GOES, DMSP,
+SWPC live feeds).
 
-Parsers return values exactly as published (fill values intact); `aurora.cleaning` turns fills
-into NaN using the `FILLS` dictionaries defined next to each parser here. Every download is
-recorded in `data/raw/manifest.json` (source, URL, path, bytes, sha256, rows, date range,
-retrieval time).
+the parse_ functions give back the data as is, fill values and all. cleaning.py turns
+the fills into NaN using the FILLS dicts in here. every download gets logged in
+data/raw/manifest.json (url, size, hash, rows, dates, when).
 
-CLI:  python -m aurora.io download --all | --source omni_hourly omni_1min ...
+run from the command line:  python -m aurora.io download --all
+                       or:  python -m aurora.io download --source omni_hourly omni_1min
 """
 
 from __future__ import annotations
@@ -32,7 +33,7 @@ MANIFEST = RAW / "manifest.json"
 UA = "aurora-forecast/0.1 (research; python-requests)"
 
 # --------------------------------------------------------------------------------------
-# URLs (verified 2026-11-24, see reports/source_check.md)
+# urls (all checked, see reports/source_check.md)
 # --------------------------------------------------------------------------------------
 SPDF = "https://spdf.gsfc.nasa.gov/pub/data"
 URL_OMNI2_ALL = f"{SPDF}/omni/low_res_omni/omni2_all_years.dat"
@@ -51,7 +52,7 @@ URL_GOESR = "https://data.ngdc.noaa.gov/platforms/solar-space-observing-satellit
 URL_SPDF_SSJ = SPDF + "/dmsp/dmspf{sat}/ssj/precipitating-electrons-ions/{year}/"
 URL_MADRIGAL = "https://cedar.openmadrigal.org"
 SWPC = "https://services.swpc.noaa.gov"
-URL_OVATION_LATEST = f"{SWPC}/json/ovation_aurora_latest.json"  # BASELINE ONLY, never a label
+URL_OVATION_LATEST = f"{SWPC}/json/ovation_aurora_latest.json"  # comparison only, not training
 URL_RTSW = {
     "mag": f"{SWPC}/json/rtsw/rtsw_mag_1m.json",
     "wind": f"{SWPC}/json/rtsw/rtsw_wind_1m.json",
@@ -59,13 +60,13 @@ URL_RTSW = {
 }
 
 # --------------------------------------------------------------------------------------
-# HTTP + manifest
+# downloading + the manifest
 # --------------------------------------------------------------------------------------
 _session: requests.Session | None = None
 
 
 def session() -> requests.Session:
-    """Shared HTTP session with a project user agent."""
+    """one shared requests session for everything"""
     global _session
     if _session is None:
         _session = requests.Session()
@@ -82,9 +83,8 @@ def download(
     retries: int = 4,
     timeout: int = 300,
 ) -> Path:
-    """Stream `url` to `dest` atomically (tmp file + rename) with retry/backoff.
-
-    Skips the request if `dest` exists and `overwrite` is False.
+    """downloads url to dest. writes to a .part file first then renames so you never get
+    half a file. retries a few times if it fails. skips it if the file is already there
     """
     dest = Path(dest)
     if dest.exists() and not overwrite:
@@ -110,7 +110,7 @@ def download(
 
 
 def sha256(path: Path) -> str:
-    """Hex sha256 of a file."""
+    """sha256 hash of a file"""
     h = hashlib.sha256()
     with open(path, "rb") as f:
         for chunk in iter(lambda: f.read(1 << 20), b""):
@@ -120,12 +120,12 @@ def sha256(path: Path) -> str:
 
 @dataclass
 class ManifestEntry:
-    """One raw artefact in data/raw/manifest.json."""
+    """one entry in data/raw/manifest.json"""
 
     source: str
     name: str
     url: str
-    path: str  # relative to repo root
+    path: str  # relative to the repo folder
     bytes: int
     sha256: str
     rows: int | None
@@ -136,7 +136,7 @@ class ManifestEntry:
 
 
 def load_manifest(path: Path = MANIFEST) -> dict[str, dict]:
-    """Manifest keyed by `name`."""
+    """reads the manifest as a dict by name"""
     if not path.exists():
         return {}
     return {e["name"]: e for e in json.loads(path.read_text(encoding="utf-8"))}
@@ -154,7 +154,7 @@ def record(
     notes: str = "",
     manifest_path: Path = MANIFEST,
 ) -> ManifestEntry:
-    """Add or replace a manifest entry for `path`."""
+    """adds (or updates) a file in the manifest"""
     path = Path(path)
     entry = ManifestEntry(
         source=source,
@@ -180,16 +180,16 @@ def record(
 
 
 def _span(df: pd.DataFrame, col: str = "time") -> tuple[object, object]:
+    """first and last time in a table"""
     return (df[col].min(), df[col].max()) if len(df) else (None, None)
 
 
 # --------------------------------------------------------------------------------------
-# Fixed-width helpers
+# helpers for the fixed width text files
 # --------------------------------------------------------------------------------------
 def fortran_fill(fmt: str) -> float | None:
-    """Fill value for an OMNI Fortran format: all nines in width-1 characters.
-
-    I4 -> 999, F6.1 -> 999.9, F9.0 -> 9999999., F8.2 -> 9999.99.
+    """works out the OMNI fill value from the fortran format, its just all 9s.
+    eg I4 -> 999, F6.1 -> 999.9, F8.2 -> 9999.99
     """
     m = re.fullmatch(r"([IF])(\d+)(?:\.(\d+))?", fmt)
     if not m:
@@ -198,11 +198,12 @@ def fortran_fill(fmt: str) -> float | None:
     chars = w - 1
     if kind == "I":
         return float(10**chars - 1)
-    int_digits = chars - 1 - d  # minus the decimal point
+    int_digits = chars - 1 - d  # -1 for the decimal point
     return float(10**int_digits - 1) + (1 - 10.0**-d if d else 0.0)
 
 
 def _doy_to_time(year: pd.Series, doy: pd.Series, hour: pd.Series, minute=0) -> pd.Series:
+    """year + day of year + hour (+ minute) -> UTC timestamp"""
     base = pd.to_datetime(year.astype(int).astype(str) + "-01-01", utc=True)
     return (
         base
@@ -213,7 +214,7 @@ def _doy_to_time(year: pd.Series, doy: pd.Series, hour: pd.Series, minute=0) -> 
 
 
 # --------------------------------------------------------------------------------------
-# OMNI hourly (OMNI2), 1963-present
+# OMNI hourly, 1963 to now
 # --------------------------------------------------------------------------------------
 OMNI2_COLS: list[tuple[str, str]] = [
     ("year", "I4"), ("doy", "I4"), ("hour", "I3"), ("bartels", "I5"),
@@ -239,7 +240,7 @@ OMNI2_FILLS: dict[str, float] = {
 
 
 def kp10_to_kp(kp10: pd.Series | np.ndarray) -> np.ndarray:
-    """OMNI Kp*10 code (33 = 3+, 37 = 4-, 40 = 4) to decimal Kp (3.333, 3.667, 4.0)."""
+    """OMNI stores kp x 10 (33 = 3+, 37 = 4-), this turns it into normal numbers (3.33, 3.67)"""
     k = np.asarray(kp10, dtype=float)
     tens, ones = np.floor(k / 10), np.mod(k, 10)
     frac = np.select([ones == 0, ones == 3, ones == 7], [0.0, 1 / 3, 2 / 3], np.nan)
@@ -247,7 +248,7 @@ def kp10_to_kp(kp10: pd.Series | np.ndarray) -> np.ndarray:
 
 
 def parse_omni2_hourly(path: Path) -> pd.DataFrame:
-    """Parse omni2_all_years.dat (whitespace separated, 55 words) to a DataFrame with `time`."""
+    """reads the OMNI hourly file (omni2_all_years.dat) into a dataframe"""
     names = [n for n, _ in OMNI2_COLS]
     df = pd.read_csv(path, sep=r"\s+", header=None, names=names, engine="c")
     df.insert(0, "time", _doy_to_time(df["year"], df["doy"], df["hour"]))
@@ -255,7 +256,7 @@ def parse_omni2_hourly(path: Path) -> pd.DataFrame:
 
 
 # --------------------------------------------------------------------------------------
-# OMNI high-resolution 1-min (HRO), BSN time-shifted
+# OMNI 1 min data (already shifted to the bow shock)
 # --------------------------------------------------------------------------------------
 OMNI_HRO_COLS: list[tuple[str, str]] = [
     ("year", "I4"), ("doy", "I4"), ("hour", "I3"), ("minute", "I3"),
@@ -279,12 +280,12 @@ OMNI_HRO_FILLS: dict[str, float] = {
 
 
 def parse_omni_hro(path: Path) -> pd.DataFrame:
-    """Parse an OMNI 1-min ASCII file (yearly or monthly) to float32 columns + `time`."""
+    """reads one OMNI 1 min file (yearly or monthly)"""
     names = [n for n, _ in OMNI_HRO_COLS]
     df = pd.read_csv(path, sep=r"\s+", header=None, names=names, engine="c")
     t = _doy_to_time(df["year"], df["doy"], df["hour"], df["minute"])
     df = df.drop(columns=["year", "doy", "hour", "minute"]).astype("float32")
-    # float32 cannot hold 9999999. exactly for T; keep T and timeshift as float64.
+    # float32 cant store 9999999 exactly so these stay float64
     for c in ("t_k", "timeshift_s", "rms_timeshift_s", "dbot1_s"):
         df[c] = df[c].astype("float64")
     df.insert(0, "time", t)
@@ -292,7 +293,7 @@ def parse_omni_hro(path: Path) -> pd.DataFrame:
 
 
 # --------------------------------------------------------------------------------------
-# GFZ Kp (definitive, 3-hourly) + daily SN and F10.7
+# GFZ kp (3 hourly) + daily sunspots and f10.7
 # --------------------------------------------------------------------------------------
 GFZ_DAILY_COLS = (
     ["year", "month", "day", "days", "days_m", "bsr", "dB"]
@@ -303,9 +304,8 @@ GFZ_DAILY_COLS = (
 
 
 def parse_gfz_kp(path: Path) -> pd.DataFrame:
-    """GFZ daily file -> long 3-hourly table: time (interval start), kp, ap, sn, f107obs, f107adj.
-
-    Missing Kp is -1.000 in the source; kept as published.
+    """reads the GFZ file into one row per 3 h (kp, ap, sunspots, f10.7).
+    missing kp is -1 in the file, left as is here
     """
     df = pd.read_csv(path, sep=r"\s+", comment="#", header=None, names=GFZ_DAILY_COLS)
     day = pd.to_datetime(df[["year", "month", "day"]], utc=True)
@@ -328,10 +328,10 @@ def parse_gfz_kp(path: Path) -> pd.DataFrame:
 
 
 # --------------------------------------------------------------------------------------
-# SILSO sunspot number
+# SILSO sunspots
 # --------------------------------------------------------------------------------------
 def parse_silso_daily(path: Path) -> pd.DataFrame:
-    """SILSO SN_d_tot_V2.0.csv -> time, ssn, ssn_std, n_obs, definitive (-1 = missing)."""
+    """reads the daily sunspot file (-1 = missing)"""
     df = pd.read_csv(
         path, sep=";", header=None,
         names=["year", "month", "day", "frac", "ssn", "ssn_std", "n_obs", "definitive"],
@@ -341,7 +341,7 @@ def parse_silso_daily(path: Path) -> pd.DataFrame:
 
 
 def parse_silso_monthly(path: Path) -> pd.DataFrame:
-    """SILSO SN_m_tot_V2.0.csv -> time (month start), ssn, ssn_std, n_obs, definitive."""
+    """reads the monthly sunspot file"""
     df = pd.read_csv(
         path, sep=";", header=None,
         names=["year", "month", "frac", "ssn", "ssn_std", "n_obs", "definitive"],
@@ -350,7 +350,7 @@ def parse_silso_monthly(path: Path) -> pd.DataFrame:
     return df.drop(columns=["year", "month", "frac"])
 
 
-# Solar cycle minima (SILSO, 13-month smoothed SN; https://www.sidc.be/SILSO/cyclesminmax).
+# when each solar cycle started (from SILSO https://www.sidc.be/SILSO/cyclesminmax)
 CYCLE_STARTS: dict[int, str] = {
     20: "1964-10-01", 21: "1976-03-01", 22: "1986-09-01", 23: "1996-08-01",
     24: "2008-12-01", 25: "2019-12-01",
@@ -358,7 +358,7 @@ CYCLE_STARTS: dict[int, str] = {
 
 
 def solar_cycle(times: pd.Series | pd.DatetimeIndex) -> np.ndarray:
-    """Solar cycle number for each timestamp (cycle 20 onwards; earlier -> 19)."""
+    """which solar cycle each time is in (anything before cycle 20 gets 19)"""
     t = pd.DatetimeIndex(pd.to_datetime(times, utc=True))
     edges = pd.DatetimeIndex([pd.Timestamp(v, tz="UTC") for v in CYCLE_STARTS.values()])
     idx = np.searchsorted(edges.asi8, t.asi8, side="right")
@@ -366,7 +366,7 @@ def solar_cycle(times: pd.Series | pd.DatetimeIndex) -> np.ndarray:
 
 
 # --------------------------------------------------------------------------------------
-# SOHO/LASCO CME catalog (CDAW)
+# SOHO/LASCO CME list (CDAW)
 # --------------------------------------------------------------------------------------
 _LASCO_RE = re.compile(
     r"^(\d{4}/\d{2}/\d{2})\s+(\d{2}:\d{2}:\d{2})\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)"
@@ -375,15 +375,14 @@ _LASCO_RE = re.compile(
 
 
 def _num(s: str) -> float:
+    """string to float, NaN if its not a number"""
     s = s.rstrip("*")
     return float(s) if re.fullmatch(r"-?[\d.]+(e[+-]?\d+)?", s, re.I) else np.nan
 
 
 def parse_lasco(path: Path) -> pd.DataFrame:
-    """CDAW univ_all.txt -> one row per CME (first C2 appearance).
-
-    `halo` is True when the central PA is 'Halo' (width 360). Asterisks (poorly determined
-    values) are stripped; `remarks` keeps the free text.
+    """reads the LASCO CME list, one row per CME.
+    halo = True for halo CMEs. the * marks (dodgy values) get stripped
     """
     rows = []
     for line in Path(path).read_text(encoding="latin-1").splitlines():
@@ -415,7 +414,7 @@ def parse_lasco(path: Path) -> pd.DataFrame:
 # NASA DONKI
 # --------------------------------------------------------------------------------------
 def donki_chunks(start: date, end: date, days: int = 60) -> Iterable[tuple[date, date]]:
-    """Split [start, end] into windows of at most `days` days (DONKI limit is 60)."""
+    """splits a date range into 60 day chunks because DONKI wont do more at once"""
     s = start
     while s <= end:
         e = min(s + timedelta(days=days - 1), end)
@@ -424,9 +423,8 @@ def donki_chunks(start: date, end: date, days: int = 60) -> Iterable[tuple[date,
 
 
 def parse_donki_cme(records: list[dict]) -> pd.DataFrame:
-    """Flatten DONKI CME records using the most accurate CME analysis per event.
-
-    Includes the earliest WSA-Enlil Earth arrival estimate if one was run.
+    """turns the DONKI CME json into a table, one row per CME. uses the analysis marked most
+    accurate, and the earliest enlil arrival time at earth if theres one
     """
     rows = []
     for r in records:
@@ -462,7 +460,7 @@ def parse_donki_cme(records: list[dict]) -> pd.DataFrame:
 
 
 def fetch_donki(kind: str, start: date, end: date, api_key: str, outdir: Path) -> list[Path]:
-    """Download DONKI `kind` (CME, GST, FLR, IPS) in 60-day chunks as JSON files."""
+    """downloads DONKI data (CME, GST, FLR or IPS) in 60 day chunks"""
     paths = []
     for s, e in donki_chunks(start, end):
         dest = outdir / f"donki_{kind.lower()}_{s:%Y%m%d}_{e:%Y%m%d}.json"
@@ -482,14 +480,15 @@ def fetch_donki(kind: str, start: date, end: date, api_key: str, outdir: Path) -
 
 
 # --------------------------------------------------------------------------------------
-# GOES flare catalogs
+# GOES flare lists
 # --------------------------------------------------------------------------------------
 def parse_goes_legacy_flares(path: Path) -> pd.DataFrame:
-    """NGDC goes-xrs-report_YYYY.txt (SWPC event format) -> start, peak, end, class, region.
+    """reads the old GOES flare reports (one file per year).
 
-    Columns (fixed): 1-2 data code, 3-5 station, 6-11 yymmdd, 14-17 start, 19-22 end,
-    24-27 max, 29-34 location, 60 class letter, 62-63 class x10, 81-85 region.
+    its fixed width: 6-11 date, 14-17 start, 19-22 end, 24-27 peak, 29-34 location,
+    60 class letter, 62-63 class number, 81-85 region
     """
+
     rows = []
     for line in Path(path).read_text(encoding="latin-1").splitlines():
         if len(line) < 63 or not line[5:11].isdigit():
@@ -499,6 +498,7 @@ def parse_goes_legacy_flares(path: Path) -> pd.DataFrame:
         day = pd.Timestamp(year=year, month=mm, day=dd, tz="UTC")
 
         def hhmm(s: str, day: pd.Timestamp = day) -> pd.Timestamp:
+            """'HHMM' string -> timestamp on that day"""
             s = s.strip()
             return (
                 day + pd.Timedelta(hours=int(s[:2]), minutes=int(s[2:])) if s.isdigit() else pd.NaT
@@ -530,10 +530,8 @@ def parse_goes_legacy_flares(path: Path) -> pd.DataFrame:
 
 
 def parse_goesr_flsum(path: Path) -> pd.DataFrame:
-    """GOES-R XRS flare summary netCDF -> one row per flare_id (start, peak, end, class).
-
-    Each flare has status rows EVENT_START / EVENT_PEAK / EVENT_END (and POST_EVENT).
-    `time` is seconds since 2000-01-01 12:00 UTC (leap seconds ignored, per file metadata).
+    """reads the newer GOES-R flare summary file, one row per flare (start, peak, end, class).
+    time in the file is seconds since 2000-01-01 12:00 UTC
     """
     import h5py
 
@@ -575,7 +573,7 @@ SSJ_KEEP = [
 
 
 def reduce_spdf_ssj_cdf(path: Path, sat: int) -> pd.DataFrame:
-    """Read an SPDF SSJ CDF and keep only position + integrated electron/ion columns (1 s)."""
+    """reads a DMSP file from SPDF and only keeps position + the total flux columns"""
     import cdflib
 
     c = cdflib.CDF(str(path))
@@ -588,7 +586,7 @@ def reduce_spdf_ssj_cdf(path: Path, sat: int) -> pd.DataFrame:
 
 
 def list_spdf_ssj(sat: int, year: int) -> list[str]:
-    """CDF file names available at SPDF for one satellite-year."""
+    """lists the SPDF DMSP files for one satellite and year"""
     r = session().get(URL_SPDF_SSJ.format(sat=sat, year=year), timeout=60)
     if r.status_code == 404:
         return []
@@ -602,9 +600,8 @@ URL_NCEI_SSJ = "https://www.ncei.noaa.gov/data/dmsp-space-weather-sensors/access
 
 
 def ncei_raw_ssj_days(sat: int, year: int, month: int) -> set[date]:
-    """Days with a raw SSJ/5 file (j5fSSYYDDD.gz) at NCEI for one satellite-month.
-
-    Used only to tell "Madrigal never processed this day" apart from "no SSJ data at all".
+    """days in a month where NCEI has a raw DMSP file. only used to check if a day missing
+    from madrigal actually has data somewhere or not
     """
     r = session().get(URL_NCEI_SSJ.format(sat=sat, year=year, month=month), timeout=120)
     if r.status_code == 404:
@@ -617,10 +614,9 @@ def ncei_raw_ssj_days(sat: int, year: int, month: int) -> set[date]:
 
 
 def fetch_spdf_ssj_day(sat: int, day: date, _listing: dict | None = None) -> Path | None:
-    """Download one SPDF SSJ CDF (v1.1.x), reduce to SSJ_KEEP columns, delete the CDF.
-
-    Returns the parquet path, or None if SPDF has no file for that sat-day. Used for the
-    Madrigal cross-check (notebook 02), not as a training source.
+    """downloads one day of SPDF DMSP data, keeps the columns we need as parquet and deletes
+    the big file. returns None if theres no file. only used to cross check madrigal in
+    notebook 02, not for training
     """
     out = RAW / "dmsp" / "spdf" / str(day.year) / f"spdf_f{sat}_{day:%Y%m%d}.parquet"
     if out.exists():
@@ -642,7 +638,7 @@ def fetch_spdf_ssj_day(sat: int, day: date, _listing: dict | None = None) -> Pat
 
 
 def madrigal_identity() -> dict[str, str]:
-    """Madrigal download identity from .env (MADRIGAL_USER_*). Raises if unset."""
+    """madrigal wants a name/email/affiliation, this reads them from .env"""
     _load_dotenv()
     ident = {
         "user_fullname": os.environ.get("MADRIGAL_USER_NAME", ""),
@@ -655,9 +651,8 @@ def madrigal_identity() -> dict[str, str]:
 
 
 def madrigal_ssj_files(day: date) -> dict[int, str]:
-    """Madrigal server paths of SSJ `flux/energy values` HDF5 files for `day`, keyed by sat.
-
-    A day can have several experiments (experiments3/experiments4); all are searched.
+    """asks madrigal where the DMSP files for a day are, returns {sat: path}.
+    slow because it has to go through every experiment
     """
     q = {
         "code": 8100, "startyear": day.year, "startmonth": day.month, "startday": day.day,
@@ -687,10 +682,10 @@ HDF5_MAGIC = b"\x89HDF\r\n\x1a\n"
 
 
 def download_madrigal(server_path: str, dest: Path) -> Path:
-    """Download one Madrigal file as HDF5 (fileType=-2) using the .env identity.
+    """downloads one madrigal HDF5 file.
 
-    Madrigal answers a missing file with HTTP 200 and an HTML message, so the HDF5 signature is
-    checked; a non-HDF5 response raises FileNotFoundError and leaves no file behind.
+    if the file doesnt exist madrigal still returns 200 with an html page (annoying), so we
+    check the first bytes are actually HDF5 and raise FileNotFoundError if not
     """
     params = {"fileName": server_path, "fileType": -2, **madrigal_identity()}
     p = download(f"{URL_MADRIGAL}/getMadfile.cgi", dest, params=params, overwrite=True)
@@ -703,7 +698,7 @@ def download_madrigal(server_path: str, dest: Path) -> Path:
 
 
 def madrigal_guess_path(day: date, sat: int, version: int = 1) -> str:
-    """Usual Madrigal server path of an SSJ flux/energy file (experiments3, version .001)."""
+    """guesses the madrigal path for a file, works most of the time and is way faster"""
     mon = day.strftime("%b").lower()
     return (
         f"/opt/openmadrigal/madroot/experiments3/{day.year}/dms/{day.day:02d}{mon}{day:%y}/"
@@ -720,16 +715,12 @@ MADRIGAL_SSJ_1D = [
 def reduce_madrigal_ssj(
     path: Path, min_abs_mlat: float | None = None, min_abs_aacgm: float | None = None
 ) -> pd.DataFrame:
-    """Madrigal SSJ HDF5 -> 1-s table of position + integrated electron/ion quantities.
+    """reads a madrigal DMSP file into a 1 s table of position + total electron/ion flux.
 
-    Units as published: el_i_ener / ion_i_ener eV cm^-2 s^-1 sr^-1, el_i_flux cm^-2 s^-1 sr^-1,
-    el_m_ener / ion_m_ener eV, gdalt km. Madrigal `mlat`/`mlt` are kept for reference only;
-    AACGM coordinates are computed in notebook 02. The 19-channel spectra and the redundant
-    Table Layout (about 98% of the file) are dropped.
-
-    Cuts: `min_abs_mlat` filters on Madrigal's own mlat (main download, 2026-11-24).
-    `min_abs_aacgm` filters on AACGM-v2 latitude computed here from geodetic position (G2+
-    re-download, 2026-11-25), which is complete above the cut in every longitude sector.
+    units are left as madrigal has them (eV cm^-2 s^-1 sr^-1 etc). we throw away the
+    energy spectra and the duplicate table which is ~98% of the file.
+    min_abs_mlat cuts on madrigal's mlat (main download), min_abs_aacgm cuts on AACGM
+    worked out here (the G2+ re-download)
     """
     import h5py
 
@@ -754,11 +745,9 @@ _MAD_SSJ_RE = re.compile(r"(/[^,\s]+/dms_(\d{8})_(\d+)e\.(\d+)\.hdf5)")
 
 
 def madrigal_ssj_index(year: int, workers: int = 6, cache_dir: Path | None = None) -> pd.DataFrame:
-    """All Madrigal SSJ flux/energy files for one year: day, sat, version, server_path.
-
-    One call lists the year's DMSP experiments; their file lists are fetched in parallel.
-    When a sat-day has several versions or experiments, the highest version is kept. The result
-    is cached as CSV, except for the current year, which is still growing.
+    """list of every madrigal DMSP file in a year (day, sat, version, path).
+    keeps the newest version if theres more than one. saved to csv so it only runs once
+    (not for the current year since that keeps changing)
     """
     from concurrent.futures import ThreadPoolExecutor
 
@@ -775,6 +764,7 @@ def madrigal_ssj_index(year: int, workers: int = 6, cache_dir: Path | None = Non
     ids = [ln.split(",", 1)[0] for ln in exps.splitlines() if ln.split(",", 1)[0].isdigit()]
 
     def files(exp_id: str) -> str:
+        """file list for one experiment, with retries"""
         for attempt in range(4):
             try:
                 r = session().get(
@@ -806,14 +796,13 @@ def madrigal_ssj_index(year: int, workers: int = 6, cache_dir: Path | None = Non
 
 
 KP_ACTIVE = 11 / 3  # Kp 4-
-# Day strata by daily max Kp, most severe first. This is also the download priority order.
+# groups of days by max kp, worst first. also the order we download in
 STRATA = ["G5", "G4", "G3", "G2", "G1", "active", "quiet"]
 
 
 def day_population(kp: pd.DataFrame, start: str, end: str) -> pd.DataFrame:
-    """Every day in [start, end) with its daily max Kp and stratum (G5..G1, active, quiet).
-
-    `active` means max Kp >= 4- but below G1. Days with no valid Kp are dropped.
+    """every day in the range with its max kp and group (G5..G1, active, quiet).
+    active = max kp 4- or more but not a storm. days with no kp get dropped
     """
     from aurora.cleaning import g_level
 
@@ -829,12 +818,11 @@ def day_population(kp: pd.DataFrame, start: str, end: str) -> pd.DataFrame:
 def download_plan(
     pop: pd.DataFrame, quiet_frac: float = 1 / 3, seed: int = 2024, keep: Iterable[date] = ()
 ) -> pd.DataFrame:
-    """Priority-ordered day list: all storm/active days (G5 first, shuffled within each
-    stratum), then a random `quiet_frac` subset of quiet days in random order.
+    """the order to download days in: all storm + active days first (G5 first, random order
+    inside each group), then a random third of the quiet days.
 
-    Because each stratum is a random permutation, stopping at any point leaves a random
-    subsample of the strata reached so far. `stratum_weights` turns it into unbiased weights.
-    Quiet days in `keep` (already downloaded) are always part of the quiet subset.
+    since its random inside each group we can stop whenever and still have a fair sample,
+    stratum_weights fixes the balance after. quiet days already downloaded (keep) stay in
     """
     rng = np.random.default_rng(seed)
     parts = []
@@ -853,12 +841,11 @@ def download_plan(
 
 
 def stratum_weights(pop: pd.DataFrame, sampled_days: Iterable[date]) -> pd.DataFrame:
-    """Post-hoc inverse-probability weights per stratum: N_population / N_sampled.
+    """weight for each group = total days in the group / days we actually have.
 
-    `sampled_days` should be the days that actually have DMSP data, so the weights stay correct
-    even if the download stopped early or Madrigal lacks some days. That assumes missingness
-    is random within a stratum, which notebook 01 checks. Returns stratum, n_pop, n_sampled,
-    weight. A stratum with no sampled days gets weight NaN and is flagged by the caller.
+    this makes up for downloading way more storm days than quiet ones. pass the days that
+    actually have data so it still works if the download stopped early. groups with no
+    days get NaN
     """
     s = set(sampled_days)
     n_pop = pop.groupby("stratum").size()
@@ -878,21 +865,17 @@ def dl_dmsp_madrigal(
     min_abs_aacgm: float | None = None,
     manifest_name: str = "dmsp_madrigal",
 ) -> pd.DataFrame:
-    """Download Madrigal SSJ files for `days`, reduce, delete HDF5.
+    """the main DMSP download. for each day downloads the madrigal files, shrinks them to
+    parquet and deletes the original.
 
-    Reduction cut: |Madrigal mlat| >= `min_abs_mlat` (main download) or, if `min_abs_aacgm` is
-    given, |AACGM| >= `min_abs_aacgm` computed locally (G2+ re-download). Output goes to
-    `base_dir` (default data/raw/dmsp/madrigal).
-
-    Days are processed in the order given. `on_progress(coverage)` is called every 10 days.
-
-    Resumable: sat-days already reduced are skipped. Every attempted sat-day is logged to
-    data/raw/dmsp/madrigal/coverage.csv with status ok / not_in_madrigal / error. That log
-    is the coverage record used in the notebook 01 audit.
+    cuts to |madrigal mlat| >= min_abs_mlat, or |aacgm| >= min_abs_aacgm if thats given.
+    goes through days in the order given and calls on_progress every 10 days.
+    can be stopped and restarted, it skips days already done. every sat-day gets logged
+    in coverage.csv as ok / not_in_madrigal / error (notebook 01 uses that log)
     """
     from concurrent.futures import ThreadPoolExecutor
 
-    madrigal_identity()  # fail fast
+    madrigal_identity()  # crash now if .env isnt set up
     sats = sorted(set(sats))
     base = base_dir or RAW / "dmsp" / "madrigal"
     cov_path = base / "coverage.csv"
@@ -901,6 +884,7 @@ def dl_dmsp_madrigal(
         min_abs_mlat = None
 
     def one_day(day: date) -> list[dict]:
+        """downloads all satellites for one day"""
         out_dir = base / str(day.year)
         done = {s: out_dir / f"dms_{day:%Y%m%d}_{s}e.parquet" for s in sats}
         if all(p.exists() for p in done.values()):
@@ -909,10 +893,12 @@ def dl_dmsp_madrigal(
         def row(
             s: int, status: str, n: int | None = None, path: str | None = None, nbytes: int = 0
         ) -> dict:
+            """one row for the coverage log"""
             return {"day": day, "sat": s, "status": status, "rows": n, "path": path,
                     "bytes_dl": nbytes}  # fmt: skip
 
         def fetch(s: int, server_path: str) -> dict:
+            """downloads + shrinks one file"""
             pq = done[s]
             h5 = pq.with_suffix(".hdf5")
             try:
@@ -928,13 +914,13 @@ def dl_dmsp_madrigal(
             finally:
                 h5.unlink(missing_ok=True)
 
-        # Fast path: the usual server path (no slow experiment listing needed).
+        # try the guessed path first, its much faster
         rows = {
             s: row(s, "ok") if done[s].exists() else fetch(s, madrigal_guess_path(day, s))
             for s in sats
         }
         missing = [s for s in sats if rows[s]["status"] != "ok"]
-        if missing:  # slow path: ask Madrigal where the files actually are
+        if missing:  # didnt work, ask madrigal where the files really are
             try:
                 files = madrigal_ssj_files(day)
             except Exception as e:  # noqa: BLE001
@@ -949,7 +935,7 @@ def dl_dmsp_madrigal(
                         rows[s] = fetch(s, files[s])
         return [{k: v for k, v in r.items() if k != "path"} for r in rows.values()]
 
-    days = list(days)  # keep the caller's priority order (see download_plan)
+    days = list(days)  # keep the order from download_plan
     results: list[dict] = []
     with ThreadPoolExecutor(workers) as ex:
         for i, rows in enumerate(ex.map(one_day, days), 1):
@@ -960,9 +946,8 @@ def dl_dmsp_madrigal(
                 if cov_path.exists():
                     old = pd.read_csv(cov_path, parse_dates=["day"])
                     old["day"] = old["day"].dt.date
-                    # Newest row wins, except a resumed "ok" row (no transfer, bytes 0) must not
-                    # erase the byte count of the original download: sort by bytes (stable, so
-                    # ties keep old-then-new order) and keep the last row per sat-day.
+                    # newest row wins, but a skipped day (0 bytes) shouldnt wipe the size
+                    # from when it was actually downloaded, so sort by bytes first
                     cov = pd.concat([old, cov], ignore_index=True)
                     cov["bytes_dl"] = cov["bytes_dl"].fillna(0)
                     cov = cov.sort_values("bytes_dl", kind="stable")
@@ -987,7 +972,7 @@ G2_AACGM_DIR = RAW / "dmsp" / "madrigal_g2_aacgm45"
 
 
 def g2plus_days(base: Path | None = None) -> list[date]:
-    """G2+ days (G5 first), from the population written by the main download."""
+    """list of G2 and bigger storm days, worst first"""
     base = base or RAW / "dmsp" / "madrigal"
     pop = pd.read_csv(base / "population_days.csv", parse_dates=["day"])
     order = {"G5": 0, "G4": 1, "G3": 2, "G2": 3}
@@ -996,15 +981,15 @@ def g2plus_days(base: Path | None = None) -> list[date]:
     return [d.date() for d in g.sort_values(["o", "day"]).day]
 
 
-DMSP_WORKERS = 3  # parallel days for the DMSP downloads; set by `download --workers`
-DMSP_SKIP_STRATA: set[str] = set()  # strata left out of this run; set by `download --skip-strata`
+DMSP_WORKERS = 3  # how many days download at once, change with --workers
+
+DMSP_SKIP_STRATA: set[str] = set()  # groups to skip this run, set with --skip-strata
 
 
 def dl_dmsp_g2_aacgm45() -> None:
-    """Re-download all G2+ days with a local |AACGM| >= 45 cut (user-approved 2026-11-25).
-
-    Written to data/raw/dmsp/madrigal_g2_aacgm45/ next to the original reductions, which stay
-    untouched. Notebook 02 prefers these files for G2+ sat-days."""
+    """downloads all the G2+ storm days again but cut on |aacgm| >= 45 instead.
+    goes into its own folder (madrigal_g2_aacgm45), the original files arent touched.
+    notebook 02 uses these for the G2+ days"""
     days = g2plus_days()
     print(f"   G2+ re-download: {len(days)} days, |AACGM| >= 45 cut", flush=True)
     dl_dmsp_madrigal(days, workers=DMSP_WORKERS, base_dir=G2_AACGM_DIR, min_abs_aacgm=45.0,
@@ -1012,11 +997,10 @@ def dl_dmsp_g2_aacgm45() -> None:
 
 
 def dmsp_day_weights(base: Path | None = None) -> pd.DataFrame:
-    """Per-day DMSP sample weights from what is actually downloaded: day, stratum, weight.
+    """weight for every DMSP day we have (day, group, weight).
 
-    weight = population days in the stratum / days with data in the stratum. All DMSP
-    training (`sample_weight=`) and every DMSP metric must use this column (CLAUDE.md rule).
-    Strata with no downloaded day are absent, and the caller must report them.
+    weight = days in the group / days we downloaded in the group. every DMSP model and
+    metric has to use this. groups with no days just wont show up
     """
     base = base or RAW / "dmsp" / "madrigal"
     pop = pd.read_csv(base / "population_days.csv", parse_dates=["day"])
@@ -1032,8 +1016,8 @@ def dmsp_day_weights(base: Path | None = None) -> pd.DataFrame:
 
 
 def dmsp_progress(pop: pd.DataFrame, plan: pd.DataFrame, cov: pd.DataFrame) -> pd.DataFrame:
-    """Per-stratum download progress: population and planned days, days attempted, days with
-    data, ok sat-days, GB transferred, GB kept, and the current post-hoc weight."""
+    """progress table for the download, per group: days planned/tried/done, GB downloaded,
+    GB kept and what the weight would be right now"""
     cov = cov.copy()
     cov["day"] = pd.to_datetime(cov["day"]).dt.date
     cov = cov.merge(pop[["day", "stratum"]], on="day", how="left")
@@ -1063,18 +1047,16 @@ def dmsp_progress(pop: pd.DataFrame, plan: pd.DataFrame, cov: pd.DataFrame) -> p
 
 
 def dl_dmsp_sample(start: str = "2010-01-01", end: str = "2025-01-01") -> None:
-    """Storm-prioritised DMSP download (user-approved 2026-11-24/25).
+    """runs the DMSP download, storm days first.
 
-    Order: G5, G4, G3, G2, G1, active (max Kp >= 4-) days, each stratum shuffled; then a random
-    third of quiet days in random order. Stopping at any point leaves a usable sample: weights
-    come from `stratum_weights` on the days actually downloaded. Progress by stratum is written
-    to data/raw/dmsp/madrigal/progress.md every 10 days.
+    order: G5, G4, G3, G2, G1, active days, then a random third of quiet days. can stop
+    any time and the weights sort it out. writes progress.md every 10 days
     """
     base = RAW / "dmsp" / "madrigal"
     base.mkdir(parents=True, exist_ok=True)
     kp = parse_gfz_kp(RAW / "indices" / "gfz_kp_since_1932.txt")
     pop = day_population(kp, start, end)
-    # Days already on disk (the coverage log can lag a few days behind the files).
+    # days already downloaded (check the files, the log can be a bit behind)
     already = {
         date(int(p.stem[4:8]), int(p.stem[8:10]), int(p.stem[10:12]))
         for p in base.glob("*/dms_*e.parquet")
@@ -1089,6 +1071,7 @@ def dl_dmsp_sample(start: str = "2010-01-01", end: str = "2025-01-01") -> None:
     state = {"storm_done_logged": False}
 
     def progress(cov: pd.DataFrame) -> None:
+        """prints the VOLUME line and updates progress.md"""
         tab = dmsp_progress(pop, plan, cov)
         att = set(pd.to_datetime(cov["day"]).dt.date)
         n_storm, n_quiet = len(att & storm_days), len(att & quiet_days)
@@ -1127,10 +1110,11 @@ def dl_dmsp_sample(start: str = "2010-01-01", end: str = "2025-01-01") -> None:
 def dl_dmsp_spdf(
     years: Iterable[int], sats: Iterable[int] = (16, 17, 18), workers: int = 4
 ) -> None:
-    """Download SPDF SSJ CDFs, reduce each to a daily parquet of SSJ_KEEP columns, delete the CDF."""
+    """downloads DMSP files from SPDF for the given years, keeps a small parquet of each"""
     from concurrent.futures import ThreadPoolExecutor
 
     def one(sat: int, year: int, name: str) -> None:
+        """downloads + shrinks one file"""
         pq = RAW / "dmsp" / "spdf" / str(year) / name.replace(".cdf", ".parquet")
         if pq.exists():
             return
@@ -1153,6 +1137,7 @@ def dl_dmsp_spdf(
 
 
 def _load_dotenv() -> None:
+    """loads the .env file if python-dotenv is installed"""
     try:
         from dotenv import load_dotenv
 
@@ -1162,13 +1147,13 @@ def _load_dotenv() -> None:
 
 
 # --------------------------------------------------------------------------------------
-# SWPC real-time solar wind (RTSW)
+# SWPC live solar wind (RTSW)
 # --------------------------------------------------------------------------------------
 def parse_rtsw(records: list[dict], active_only: bool = True) -> pd.DataFrame:
-    """RTSW mag/wind JSON -> DataFrame sorted by time, optionally only `active` rows.
+    """reads the SWPC live solar wind json into a table sorted by time.
 
-    SWPC mixes spacecraft (e.g. SOLAR1, IMAP, ACE) in one feed; `active` marks the one used
-    operationally. `source` is kept so every downstream value can report its spacecraft.
+    the feed has a few spacecraft mixed in (SOLAR1, IMAP, ACE), active = the one SWPC is
+    using right now. source column is kept so we know which one each value came from
     """
     df = pd.DataFrame.from_records(records)
     if df.empty:
@@ -1180,7 +1165,7 @@ def parse_rtsw(records: list[dict], active_only: bool = True) -> pd.DataFrame:
 
 
 def snapshot_rtsw(outdir: Path) -> list[Path]:
-    """Save the current RTSW mag, wind, and ephemeris feeds as gzipped JSON (all sources)."""
+    """saves the current live solar wind feeds to .json.gz (for comparing with OMNI later)"""
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%MZ")
     paths = []
     for kind, url in URL_RTSW.items():
@@ -1195,9 +1180,8 @@ def snapshot_rtsw(outdir: Path) -> list[Path]:
 
 
 def snapshot_ovation(outdir: Path) -> Path:
-    """Save the current SWPC OVATION aurora grid as gzipped JSON, named by its Observation
-    Time (baseline only; used to compare against DMSP boundaries once data for those days
-    exist). Format verified 2026-11-24: coordinates = [[lon, lat, aurora], ...]."""
+    """saves the current SWPC OVATION aurora map to .json.gz. only used as a comparison,
+    never for training"""
     r = session().get(URL_OVATION_LATEST, timeout=120)
     r.raise_for_status()
     obs = pd.Timestamp(r.json()["Observation Time"]).strftime("%Y%m%dT%H%MZ")
@@ -1209,11 +1193,11 @@ def snapshot_ovation(outdir: Path) -> Path:
 
 
 # --------------------------------------------------------------------------------------
-# Download orchestration
+# running the downloads
 # --------------------------------------------------------------------------------------
 def _to_parquet(df: pd.DataFrame, path: Path) -> Path:
-    """Write parquet atomically (tmp file + rename): a killed process never leaves a partial
-    file that a resumed download would mistake for a finished one."""
+    """saves parquet to a temp file then renames it, so if it gets killed halfway theres no
+    broken file that looks finished"""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".part")
     df.to_parquet(tmp, index=False)
@@ -1222,7 +1206,7 @@ def _to_parquet(df: pd.DataFrame, path: Path) -> Path:
 
 
 def dl_omni_hourly() -> None:
-    """OMNI2 hourly, all years -> raw .dat + parquet."""
+    """downloads OMNI hourly (all years) and saves a parquet copy"""
     dat = download(URL_OMNI2_ALL, RAW / "omni" / "omni2_all_years.dat", overwrite=True)
     df = parse_omni2_hourly(dat)
     pq = _to_parquet(df, RAW / "omni" / "omni2_hourly.parquet")
@@ -1231,7 +1215,7 @@ def dl_omni_hourly() -> None:
 
 
 def dl_omni_1min(years: Iterable[int]) -> None:
-    """OMNI HRO 1-min yearly files -> parquet per year (ASCII deleted after parsing)."""
+    """downloads OMNI 1 min data, one parquet per year (deletes the big text file after)"""
     for y in years:
         pq = RAW / "omni" / f"omni_1min_{y}.parquet"
         if pq.exists():
@@ -1246,7 +1230,7 @@ def dl_omni_1min(years: Iterable[int]) -> None:
 
 
 def dl_gfz_kp() -> None:
-    """GFZ definitive Kp + SN + F10.7."""
+    """downloads the GFZ kp file (also has sunspots and f10.7)"""
     txt = download(URL_GFZ_KP, RAW / "indices" / "gfz_kp_since_1932.txt", overwrite=True)
     df = parse_gfz_kp(txt)
     record("GFZ", "gfz_kp", URL_GFZ_KP, txt, rows=len(df), start=df.time.min(), end=df.time.max(),
@@ -1254,7 +1238,7 @@ def dl_gfz_kp() -> None:
 
 
 def dl_silso() -> None:
-    """SILSO daily and monthly total sunspot number."""
+    """downloads the daily and monthly sunspot numbers"""
     for name, url, parser in (
         ("silso_daily", URL_SILSO_DAILY, parse_silso_daily),
         ("silso_monthly", URL_SILSO_MONTHLY, parse_silso_monthly),
@@ -1266,7 +1250,7 @@ def dl_silso() -> None:
 
 
 def dl_lasco() -> None:
-    """CDAW SOHO/LASCO CME catalog."""
+    """downloads the LASCO CME list"""
     p = download(URL_LASCO, RAW / "cme" / "lasco_univ_all.txt", overwrite=True)
     df = parse_lasco(p)
     record("CDAW LASCO", "lasco_cme", URL_LASCO, p, rows=len(df), start=df.time.min(),
@@ -1274,7 +1258,7 @@ def dl_lasco() -> None:
 
 
 def dl_donki(start: date = date(2010, 1, 1), end: date | None = None) -> None:
-    """DONKI CME and GST (requires NASA_API_KEY for full range)."""
+    """downloads DONKI CMEs and storms (needs NASA_API_KEY in .env for the full range)"""
     _load_dotenv()
     key = os.environ.get("NASA_API_KEY", "DEMO_KEY")
     end = end or datetime.now(UTC).date()
@@ -1288,7 +1272,7 @@ def dl_donki(start: date = date(2010, 1, 1), end: date | None = None) -> None:
 
 
 def dl_goes_flares() -> None:
-    """Legacy NGDC flare reports 1975-2016 + GOES-R XRS flare summary netCDF files."""
+    """downloads the GOES flare lists, old reports (1975-2016) and the newer GOES-R files"""
     frames = []
     for y in range(1975, 2017):
         url = URL_GOES_LEGACY_FLARES.format(year=y)
@@ -1298,8 +1282,7 @@ def dl_goes_flares() -> None:
     pq = _to_parquet(df, RAW / "goes" / "goes_flares_legacy.parquet")
     record("NOAA NGDC", "goes_flares_legacy", URL_GOES_LEGACY_FLARES.format(year="YYYY"), pq,
            rows=len(df), start=df.start.min(), end=df.start.max())  # fmt: skip
-    # GOES-R flare summaries: GOES-16 (2017-02..2025-04) and GOES-19 (2024-09..) each publish a
-    # single combined file in the top folder; GOES-18 only has daily files and is not needed.
+    # GOES-16 and 19 each have one combined file, GOES-18 only has daily ones so we skip it
     for sat in (16, 19):
         listing = f"{URL_GOESR}/goes{sat}/l2/data/xrsf-l2-flsum_science/"
         names = re.findall(r'href="(sci_xrsf-l2-flsum_g\d+_s\d+_e\d+_v[\d-]+\.nc)"',
@@ -1324,21 +1307,25 @@ SOURCES = {
 }
 
 
-EXIT_STALLED = 75  # supervisor (scripts/run_dmsp_downloads.ps1) restarts on this code
+EXIT_STALLED = 75  # the restart script (run_dmsp_downloads.ps1) looks for this exit code
 
 
 class Watchdog:
-    """Tracks progress heartbeats; `stalled(now)` is True after `limit_s` without one."""
+    """keeps track of when the download last made progress. stalled() = no progress for
+    limit_s seconds"""
 
     def __init__(self, limit_s: float, clock: Callable[[], float] = time.monotonic) -> None:
+        """limit_s = how long before we call it stuck"""
         self.limit_s = limit_s
         self.clock = clock
         self.last = clock()
 
     def beat(self) -> None:
+        """marks that progress just happened"""
         self.last = self.clock()
 
     def stalled(self, now: float | None = None) -> bool:
+        """True if its been too long since the last beat"""
         return ((self.clock() if now is None else now) - self.last) > self.limit_s
 
 
@@ -1346,22 +1333,23 @@ _WATCHDOG: Watchdog | None = None
 
 
 def heartbeat() -> None:
-    """Record download progress (no-op unless a watchdog is running)."""
+    """tells the watchdog we're still going (does nothing if theres no watchdog)"""
     if _WATCHDOG is not None:
         _WATCHDOG.beat()
 
 
 def _start_watchdog(limit_s: float) -> None:
-    """Exit the whole process with EXIT_STALLED if no heartbeat arrives for `limit_s` seconds.
+    """kills the process (exit code 75) if theres no progress for limit_s seconds.
 
-    Network reads can hang indefinitely after a sleep/resume; a clean exit lets the supervisor
-    restart a resumable download instead of waiting forever."""
+    downloads can hang forever after the laptop sleeps, this way the restart script can
+    just start it again"""
     import threading
 
     global _WATCHDOG
     _WATCHDOG = Watchdog(limit_s)
 
     def loop() -> None:
+        """checks every 30 s"""
         while True:
             time.sleep(30)
             if _WATCHDOG is not None and _WATCHDOG.stalled():
@@ -1375,11 +1363,9 @@ def _start_watchdog(limit_s: float) -> None:
 
 
 def _prevent_idle_sleep() -> None:
-    """Windows only: keep the system from idle-sleeping while this process runs.
-
-    Uses SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED). This changes no power
-    settings and is released when the process exits. A closed lid or an explicit Sleep still
-    sleeps the machine."""
+    """windows only, stops the pc going to sleep while the download runs.
+    doesnt change any settings, it stops when the process ends. closing the lid still
+    sleeps it"""
     if os.name != "nt":
         return
     import ctypes
@@ -1389,7 +1375,7 @@ def _prevent_idle_sleep() -> None:
 
 
 def main(argv: list[str] | None = None) -> None:
-    """CLI entry point."""
+    """command line entry (python -m aurora.io ...)"""
     ap = argparse.ArgumentParser(prog="python -m aurora.io")
     sub = ap.add_subparsers(dest="cmd", required=True)
     d = sub.add_parser("download")
@@ -1426,7 +1412,7 @@ def main(argv: list[str] | None = None) -> None:
         print(f"== {n}", flush=True)
         try:
             SOURCES[n]()
-        except Exception as e:  # noqa: BLE001 - report every failed source, keep going
+        except Exception as e:  # noqa: BLE001 - print it and move on to the next source
             failures[n] = f"{type(e).__name__}: {e}"
             print(f"   FAILED {failures[n]}", flush=True)
     if failures:
@@ -1438,8 +1424,9 @@ if __name__ == "__main__":
 
 
 def load_feature_inputs(proc: Path | None = None, raw: Path | None = None):
-    """Load the shared feature inputs (OMNI 1-min, GFZ Kp, Dst, daily F10.7, DONKI CMEs) from
-    the processed tables of notebook 02 and the raw index/CME files."""
+    """loads everything the feature functions need (omni 1 min, kp, dst, f10.7, CMEs)
+    from the notebook 02 outputs and the raw files"""
+
     from aurora import features as F
 
     proc = proc or ROOT / "data" / "processed"

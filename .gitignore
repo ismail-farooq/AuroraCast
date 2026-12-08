@@ -50,7 +50,7 @@ Thumbs.db
 .vscode/
 .idea/
 
-# claude local settings
+# local agent settings
 .claude/settings.local.json
 .claude/
 

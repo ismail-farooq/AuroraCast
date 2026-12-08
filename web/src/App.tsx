@@ -1,3 +1,4 @@
+// the main page: loads the data every minute and puts the globe and panels together
 import { useEffect, useMemo, useState } from 'react'
 import Globe from './components/Globe'
 import { ChatPanel, ConditionsPanel, ForecastPanel, ObserverPanel, WhereToLookPanel, age } from './components/Panels'
@@ -10,17 +11,18 @@ import { MockSource } from './mock/mockSource'
 import './App.css'
 
 const API_URL: string | undefined = import.meta.env.VITE_API_URL
-// static forecast files published by GitHub Actions (api/export.py); no server, no chat
+// static json files from github actions (api/export.py), no server so no chat
 const DATA_URL: string | undefined = import.meta.env.VITE_DATA_URL
 const source: DataSource = DATA_URL
   ? new ApiSource(DATA_URL, { staticFiles: true })
   : API_URL
     ? new ApiSource(API_URL)
     : new MockSource()
-const RENDERING: Rendering = 'camera' // camera-like colors (the eye rendering stays in colorLut)
-const REFRESH_MS = 60_000 // the poller writes a new snapshot every minute
-const STALE_S = 3600 // badge says DELAYED when the newest solar wind is older than this
+const RENDERING: Rendering = 'camera' // use the camera colors (theres also an eye version)
+const REFRESH_MS = 60_000 // new data every minute
+const STALE_S = 3600 // show DELAYED if the solar wind is older than an hour
 
+/** the whole app */
 export default function App() {
   const [lut, setLut] = useState<ColorLut | null>(null)
   const [cond, setCond] = useState<Conditions | null>(null)
@@ -57,7 +59,7 @@ export default function App() {
     return () => {
       alive = false
     }
-    // frame is only read to fall back when it disappears; refresh on the timer
+    // only reruns on the timer, frame is just used to fall back to now
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tick])
 
@@ -85,7 +87,7 @@ export default function App() {
     return `+${Math.round((new Date(cur.validAt).getTime() - new Date(now.validAt).getTime()) / 60000)} min`
   }, [frames, frame])
 
-  // the newest solar wind is normally minutes old; older means the updates have stopped or lag
+  // solar wind is normally a few min old, if its older something stopped updating
   const stale = (cond?.age.ageSeconds ?? 0) > STALE_S
 
   return (

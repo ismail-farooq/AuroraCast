@@ -1,3 +1,5 @@
+// the 3d globe: earth with day/night, the aurora glow on a shell above it, the oval edge
+// lines and the observer dot. click the earth to pick where you are
 import { useEffect, useMemo, useRef } from 'react'
 import { Canvas, type ThreeEvent, useThree } from '@react-three/fiber'
 import { Line, OrbitControls, Stars } from '@react-three/drei'
@@ -11,10 +13,11 @@ import { type ColorLut, type Rendering, lookup } from '../lib/colorLut'
 import { latLonToVec3, subsolarPoint, vec3ToLatLon } from '../lib/geo'
 import { boundaryRuns, smoothRun } from '../lib/boundary'
 
-/** Aurora shell radius: 1 = Earth's surface. Real 110-250 km would be 1.017-1.04; the shell is
- * drawn at 1.035 so it separates clearly from the ground. */
+/** radius of the aurora shell (earth = 1). real aurora would be 1.017-1.04, 1.035 just
+ * looks clearer */
 export const AURORA_R = 1.035
 
+/** draws the land, sea and grid lines onto a canvas to use as the earth texture */
 function useEarthTexture(): THREE.CanvasTexture {
   return useMemo(() => {
     const w = 2048
@@ -42,7 +45,7 @@ function useEarthTexture(): THREE.CanvasTexture {
     ctx.strokeStyle = 'rgba(160,190,220,0.18)'
     ctx.stroke()
     const tex = new THREE.CanvasTexture(canvas)
-    tex.colorSpace = THREE.NoColorSpace // shader outputs the sRGB values as-is
+    tex.colorSpace = THREE.NoColorSpace // shader uses the colors as they are
     tex.anisotropy = 8
     return tex
   }, [])
@@ -71,10 +74,10 @@ const earthFrag = /* glsl */ `
   ${latLonGLSL}
   void main() {
     vec3 base = texture2D(map, latlonUV(vN)).rgb;
-    float s = dot(normalize(vN), sunDir);           // sine of sun elevation
-    float day = smoothstep(-0.10, 0.05, s);         // ~ -6 deg to +3 deg
+    float s = dot(normalize(vN), sunDir);           // sin of how high the sun is
+    float day = smoothstep(-0.10, 0.05, s);         // fades between about -6 and +3 deg
     vec3 col = mix(base * 0.38, base * 1.05 + vec3(0.015, 0.025, 0.04), day);
-    // thin marker at sun elevation -12 deg (end of nautical twilight)
+    // thin line where the sun is at -12 deg (properly dark past it)
     float twl = 1.0 - smoothstep(0.0, 0.006, abs(s - sin(radians(-12.0))));
     col += vec3(0.10, 0.12, 0.20) * twl;
     gl_FragColor = vec4(col, 1.0);
@@ -90,13 +93,14 @@ const auroraFrag = /* glsl */ `
   void main() {
     vec4 a = texture2D(aurora, latlonUV(vN));
     float s = dot(normalize(vN), sunDir);
-    // aurora is only visible in darkness: full below -12 deg sun, faded through twilight
+    // only show aurora where its dark, fade it out in twilight
     float dark = 1.0 - smoothstep(sin(radians(-12.0)), sin(radians(-3.0)), s);
     float vis = max(dark, daySideAlpha);
     gl_FragColor = vec4(a.rgb * vis, a.a * vis);
   }
 `
 
+/** the earth sphere, shaded for day/night. clicking it calls onPick with the lat/lon */
 function Earth({ sunDir, onPick }: { sunDir: THREE.Vector3; onPick: (lat: number, lon: number) => void }) {
   const tex = useEarthTexture()
   const uniforms = useMemo(() => ({ map: { value: tex }, sunDir: { value: sunDir.clone() } }), [tex])
@@ -116,6 +120,7 @@ function Earth({ sunDir, onPick }: { sunDir: THREE.Vector3; onPick: (lat: number
   )
 }
 
+/** makes a 360x180 texture with the aurora color of each grid cell */
 function useAuroraTexture(oval: OvalGrid | null, lut: ColorLut | null, rendering: Rendering): THREE.DataTexture {
   const tex = useMemo(() => {
     const t = new THREE.DataTexture(new Uint8Array(360 * 180 * 4), 360, 180, THREE.RGBAFormat)
@@ -146,6 +151,7 @@ function useAuroraTexture(oval: OvalGrid | null, lut: ColorLut | null, rendering
   return tex
 }
 
+/** see through sphere just above the earth with the aurora texture on it */
 function AuroraShell({ tex, sunDir }: { tex: THREE.DataTexture; sunDir: THREE.Vector3 }) {
   const uniforms = useMemo(
     () => ({ aurora: { value: tex }, sunDir: { value: sunDir.clone() }, daySideAlpha: { value: 0.12 } }),
@@ -169,6 +175,7 @@ function AuroraShell({ tex, sunDir }: { tex: THREE.DataTexture; sunDir: THREE.Ve
   )
 }
 
+/** the oval edge (solid white) and its range (dashed blue), north and south */
 function BoundaryLines({ oval }: { oval: OvalGrid | null }) {
   const lines = useMemo(() => {
     if (!oval) return []
@@ -211,6 +218,7 @@ function BoundaryLines({ oval }: { oval: OvalGrid | null }) {
   )
 }
 
+/** yellow dot where you clicked */
 function ObserverMarker({ observer }: { observer: { lat: number; lon: number } | null }) {
   if (!observer) return null
   const p = latLonToVec3(observer.lat, observer.lon, 1.004)
@@ -222,18 +230,18 @@ function ObserverMarker({ observer }: { observer: { lat: number; lon: number } |
   )
 }
 
+/** points the camera at the north atlantic when the page loads */
 function InitialView() {
   const { camera, size } = useThree()
   useEffect(() => {
-    // Fit the aurora shell (plus margin) in the narrower field of view, so portrait phone
-    // screens are not cropped. View: northern auroral zone over the North Atlantic.
+    // zoom out enough that the whole globe fits, so phones in portrait dont cut it off
     const cam = camera as THREE.PerspectiveCamera
     const vfov = (cam.fov * Math.PI) / 180
     const hfov = 2 * Math.atan(Math.tan(vfov / 2) * (size.width / size.height))
     const dist = Math.max(2.6, (AURORA_R * 1.12) / Math.sin(Math.min(vfov, hfov) / 2))
     cam.position.copy(latLonToVec3(62, -40, dist))
     cam.lookAt(0, 0, 0)
-    // only on mount: later resizes keep the user's own zoom
+    // only runs once so resizing doesnt reset the zoom
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [camera])
   return null
@@ -248,6 +256,7 @@ export interface GlobeProps {
   onPick: (lat: number, lon: number) => void
 }
 
+/** the globe component, sun position comes from time */
 export default function Globe({ time, oval, lut, rendering, observer, onPick }: GlobeProps) {
   const sunDir = useMemo(() => {
     const s = subsolarPoint(time)

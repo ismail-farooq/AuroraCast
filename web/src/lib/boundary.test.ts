@@ -1,3 +1,4 @@
+// tests for boundary.ts (splitting the oval edge into runs and smoothing them)
 import { describe, expect, it } from 'vitest'
 import { boundaryRuns, smoothRun } from './boundary'
 
@@ -12,7 +13,7 @@ describe('boundaryRuns', () => {
   it('breaks the line where there is no boundary and never invents values', () => {
     const lats = lons.map((l) => (l > -10 && l < 10 ? null : 60))
     const r = boundaryRuns(lons, lats)
-    expect(r).toHaveLength(1) // the two pieces join across the dateline
+    expect(r).toHaveLength(1) // the two ends join up across the dateline
     expect(r[0]).toHaveLength(340)
     expect(r[0].every((p) => p.lat === 60)).toBe(true)
   })

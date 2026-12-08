@@ -2,7 +2,7 @@ repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v5.0.0
     hooks:
-      # data samples are byte-exact excerpts of downloaded files: never rewrite them
+      # data samples are exact copies of downloaded files so dont touch them
       - id: trailing-whitespace
         exclude: ^(data/samples|models)/
       - id: end-of-file-fixer

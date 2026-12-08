@@ -1,6 +1,10 @@
-"""Cleaning: fill values to NaN, storm levels, gap statistics.
+"""data cleaning functions used in notebook 02.
 
-Fill dictionaries live next to the parsers in `aurora.io`; this module applies them.
+- swaps fill values (like 9999.99) for NaN
+- storm levels from kp (G1-G5) and a storm list
+- cleans the DMSP satellite data and averages it into 10 s bins
+- fills short gaps in the solar wind inputs (never the targets)
+- works out the analysis area + sample weights after the download cut
 """
 
 from __future__ import annotations
@@ -8,17 +12,17 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-# NOAA G-scale lower Kp bounds. G1 = Kp 5 (including 5-), ..., G5 = Kp 9 (including 9-).
+# lowest kp for each NOAA G level. G1 = kp 5 (5- counts), up to G5 = kp 9
 G_SCALE_KP = {1: 14 / 3, 2: 17 / 3, 3: 20 / 3, 4: 23 / 3, 5: 26 / 3}
-# Conventional Dst storm classes (Gonzalez et al. 1994 style), nT.
+# usual dst storm classes in nT (gonzalez 1994)
 DST_CLASSES = {"moderate": -50.0, "intense": -100.0, "severe": -250.0}
 
 
 def replace_fills(df: pd.DataFrame, fills: dict[str, float], rel_tol: float = 1e-6) -> pd.DataFrame:
-    """Return a copy with every value >= its column's fill value (within tolerance) set to NaN.
+    """sets anything >= the column's fill value to NaN, returns a copy.
 
-    OMNI fills are the format's largest positive value, so `>=` is safe and robust to float32
-    rounding (9999.99 stored as 9999.990234).
+    used >= instead of == because OMNI fills are the biggest value anyway and float32
+    rounding messes up == (9999.99 ends up as 9999.990234)
     """
     out = df.copy()
     for col, fill in fills.items():
@@ -29,7 +33,7 @@ def replace_fills(df: pd.DataFrame, fills: dict[str, float], rel_tol: float = 1e
 
 
 def g_level(kp: pd.Series | np.ndarray) -> np.ndarray:
-    """NOAA G-scale level (0 = below storm, 1..5) from decimal Kp; NaN stays NaN."""
+    """kp -> G level (0 = no storm, 1-5). NaN stays NaN"""
     k = np.asarray(kp, dtype=float)
     lvl = np.zeros_like(k)
     for g, lo in G_SCALE_KP.items():
@@ -38,10 +42,8 @@ def g_level(kp: pd.Series | np.ndarray) -> np.ndarray:
 
 
 def gap_runs(valid: pd.Series, freq: str) -> pd.DataFrame:
-    """Contiguous runs of missing values in a time-indexed boolean `valid` series.
-
-    Returns start, end, length (number of samples), duration.
-    """
+    """finds each gap (run of missing values) in a True/False valid series.
+    returns start, end, n samples and duration for each gap"""
     v = valid.astype(bool).to_numpy()
     if v.all() or len(v) == 0:
         return pd.DataFrame(columns=["start", "end", "n", "duration"])
@@ -62,12 +64,11 @@ def gap_runs(valid: pd.Series, freq: str) -> pd.DataFrame:
 def pass_ids(
     time: pd.Series, mlat: pd.Series, min_abs_mlat: float = 50.0, max_gap_s: float = 60.0
 ) -> np.ndarray:
-    """Label high-latitude passes of one satellite: -1 outside, else an increasing pass number.
+    """gives each high latitude pass of a satellite a number (-1 = not in a pass).
 
-    A pass is a run of samples with |mlat| >= `min_abs_mlat` in one hemisphere, with no time gap
-    larger than `max_gap_s`. Passes are the unit for orbit-grouped CV (neighbouring 1-s samples
-    are nearly identical, so samples from one pass must never be split across folds).
-    Input must be sorted by time and come from a single satellite.
+    a pass = samples above min_abs_mlat in the same hemisphere with no gap over max_gap_s.
+    we need these for cross validation, samples next to each other are almost the same
+    so a whole pass has to go in one fold. data has to be one satellite sorted by time.
     """
     t = pd.to_datetime(time).astype("int64").to_numpy() / 1e9
     m = np.asarray(mlat, dtype=float)
@@ -85,26 +86,26 @@ def pass_ids(
 # DMSP SSJ
 # --------------------------------------------------------------------------------------
 EV_TO_ERG = 1.602176634e-12
-# Madrigal integrated energy flux is per steradian (eV cm^-2 s^-1 sr^-1). For an isotropic
-# downward flux, the energy flux into the atmosphere is pi times that (cosine-weighted
-# hemisphere). 1 erg cm^-2 s^-1 = 1 mW m^-2.
+# madrigal gives flux per steradian (eV cm^-2 s^-1 sr^-1). if its the same in every
+# direction then flux going into the atmosphere is pi times that.
+# also 1 erg cm^-2 s^-1 = 1 mW m^-2
 SSJ_EFLUX_TO_MW_M2 = np.pi * EV_TO_ERG
-SSJ_EAVG_CAP_KEV = 30.0  # top SSJ channel; mean energies at the cap are saturated
-SSJ_MAX_EFLUX_MW_M2 = 1000.0  # above this a 1-s sample is treated as instrument noise
-SSJ_MIN_EFLUX_FOR_EAVG = 0.01  # below this mean energy is undefined/noisy (mW m^-2)
-MADRIGAL_CUT_DEG = 40.0  # main download kept |Madrigal mlat| >= 40 (2026-11-24)
+SSJ_EAVG_CAP_KEV = 30.0  # highest SSJ channel, mean energy cant go above this
+SSJ_MAX_EFLUX_MW_M2 = 1000.0  # anything above this in 1 s is just noise
+SSJ_MIN_EFLUX_FOR_EAVG = 0.01  # mean energy is junk below this flux (mW m^-2)
+MADRIGAL_CUT_DEG = 40.0  # the main download only kept |madrigal mlat| >= 40
 
 
 def clean_ssj(df: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, int]]:
-    """Madrigal SSJ 1-s rows -> physical units plus quality flags. Returns (clean, removal counts).
+    """cleans the 1 s DMSP rows from madrigal. returns (clean df, how many rows got removed).
 
-    Adds eflux_mw_m2 (precipitating electron energy flux, isotropic assumption) and
-    nflux_cm2s (number flux, x pi) and eavg_kev. Rules (counts are reported in notebook 02):
-    - drop rows with missing time, position, or electron energy flux;
-    - drop negative fluxes and 1-s energy fluxes > 1000 mW m^-2 (unphysical spikes);
-    - drop isolated spikes: a sample > 20x the median of its +/-5 s neighbours and > 10 mW m^-2;
-    - eavg_kev is NaN where eflux < 0.01 mW m^-2 (mean energy undefined in near-zero flux);
-    - eavg_saturated flags mean energy at the 30 keV channel cap (kept, flagged).
+    adds eflux_mw_m2 (energy flux), nflux_cm2s (number flux) and eavg_kev (mean energy).
+    what gets removed:
+    - rows missing time, position or flux
+    - negative flux, or energy flux over 1000 mW m^-2
+    - single spikes, over 20x the median of the 5 s either side and over 10 mW m^-2
+    mean energy is set to NaN when flux < 0.01 since its meaningless there, and
+    eavg_saturated marks rows stuck at the 30 keV top channel (kept, just flagged)
     """
     n0 = len(df)
     out = df.dropna(subset=["time", "gdlat", "glon", "gdalt", "el_i_ener", "el_i_flux"]).copy()
@@ -129,19 +130,18 @@ def clean_ssj(df: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, int]]:
 
 
 def aggregate_ssj(df: pd.DataFrame, seconds: int = 10) -> pd.DataFrame:
-    """Average cleaned 1-s SSJ rows into `seconds` bins per satellite (about 75 km along track).
+    """averages the clean 1 s rows into 10 s bins per satellite (~75 km of track).
 
-    Energy and number flux are averaged linearly. Mean energy is sum(eflux)/sum(nflux), which is
-    the flux-weighted definition, not a mean of ratios. Longitude and MLT are averaged on the
-    circle.
+    mean energy = total eflux / total nflux (not the average of the ratios).
+    longitude and mlt are averaged as angles so 23h and 1h dont average to 12h.
     """
     d = df.copy()
     d["tbin"] = d["time"].dt.floor(f"{seconds}s")
-    # fraction of 1-s samples the old |Madrigal mlat| >= 40 download cut would have kept
+    # how much of each bin the old mlat >= 40 cut would have kept
     has_mad = "mlat_madrigal" in d
     if has_mad:
         d["_mad40"] = (d["mlat_madrigal"].abs() >= MADRIGAL_CUT_DEG).astype(float)
-    for col, period in (("glon", 360.0), ("mlt", 24.0)):  # circular means via sin/cos
+    for col, period in (("glon", 360.0), ("mlt", 24.0)):  # average angles with sin/cos
         a = d[col].to_numpy(dtype=float) * 2 * np.pi / period
         d[f"_{col}_s"], d[f"_{col}_c"] = np.sin(a), np.cos(a)
     g = d.groupby(["sat", "tbin"], sort=True)
@@ -171,16 +171,16 @@ def aggregate_ssj(df: pd.DataFrame, seconds: int = 10) -> pd.DataFrame:
 
 
 # --------------------------------------------------------------------------------------
-# Short-gap filling (inputs only, never targets)
+# filling short gaps (inputs only, not targets)
 # --------------------------------------------------------------------------------------
 def fill_short_gaps(
     df: pd.DataFrame, cols: list[str], max_gap: int, time_col: str = "time"
 ) -> pd.DataFrame:
-    """Linearly interpolate interior NaN runs of length <= `max_gap` samples in `cols`.
+    """fills gaps of up to max_gap samples with a straight line between the two sides.
 
-    The frame must be on a regular time grid. Longer gaps, and gaps touching either end, stay
-    NaN. Adds `<col>_filled` per column and `was_filled` (any input filled in the row). Use it
-    only for model inputs; targets must never pass through this function.
+    needs evenly spaced times. longer gaps and gaps at the start/end stay NaN. adds a
+    <col>_filled column for each col and was_filled for the whole row.
+    only use this on model inputs, never on the targets.
     """
     out = df.sort_values(time_col).reset_index(drop=True)
     any_filled = np.zeros(len(out), dtype=bool)
@@ -203,16 +203,16 @@ def fill_short_gaps(
 
 
 # --------------------------------------------------------------------------------------
-# Storm catalog
+# storm list
 # --------------------------------------------------------------------------------------
 def storm_catalog(
     hourly: pd.DataFrame, kp_min: float = G_SCALE_KP[1], dst_max: float = -50.0, merge_h: int = 12
 ) -> pd.DataFrame:
-    """Storm events from hourly `time`, `kp`, `dst_nt`. A storm hour has Kp >= G1 or
-    Dst <= -50 nT; storm hours separated by less than `merge_h` hours are merged into one event.
+    """makes a list of storms from hourly kp and dst.
 
-    Returns start, end, duration_h, peak_kp, g_level, min_dst_nt, dst_class, and trigger
-    (kp / dst / both).
+    a storm hour is kp >= G1 or dst <= -50 nT. storm hours less than merge_h apart get
+    joined into one storm. gives start, end, duration, peak kp, G level, min dst,
+    dst class and what triggered it (kp, dst or both).
     """
     h = hourly.sort_values("time").reset_index(drop=True)
     kp_hit = (h["kp"] >= kp_min - 1e-9).to_numpy()
@@ -248,19 +248,18 @@ def storm_catalog(
 
 
 # --------------------------------------------------------------------------------------
-# Analysis domain after the |Madrigal mlat| >= 40 download cut
+# which area we can trust after the madrigal mlat >= 40 download cut
 # --------------------------------------------------------------------------------------
 def cut_thresholds(
     edge: pd.DataFrame, sector_deg: int = 30, margin_deg: float = 1.0
 ) -> pd.DataFrame:
-    """Per hemisphere and geographic-longitude sector: the |AACGM MLat| above which the download
-    cut on Madrigal's own mlat cannot have removed samples.
+    """for each hemisphere + 30 deg longitude sector, the AACGM latitude above which
+    the download cut couldnt have removed anything.
 
-    `edge` holds samples just inside the cut (|Madrigal mlat| in [40, 41.5]), with columns
-    `aacgm` and `glon`. Threshold = max |AACGM| among them + `margin_deg`. Madrigal's mlat is a
-    different magnetic coordinate, offset from AACGM by up to ~15 deg where the field is most
-    tilted (North America, the Indian Ocean/Australia sector), so one global threshold would
-    discard most of the auroral zone.
+    edge = samples right at the cut (madrigal mlat 40-41.5) with aacgm and glon columns.
+    threshold = biggest |aacgm| in there + margin. has to be per sector because madrigal's
+    mlat is a different coordinate and can be off by ~15 deg (worst over north america and
+    australia), one number for everywhere would throw away most of the oval.
     """
     e = edge.assign(
         hemi=np.where(edge["aacgm"] >= 0, "N", "S"),
@@ -270,7 +269,7 @@ def cut_thresholds(
     full = pd.MultiIndex.from_product(
         [["N", "S"], range(0, 360, sector_deg)], names=["hemi", "sector"]
     )
-    # sectors never sampled at the edge get the most conservative threshold observed
+    # sectors with no samples just get the worst threshold
     t = t.reindex(full).fillna(t.max())
     return t.rename("threshold").reset_index()
 
@@ -278,7 +277,7 @@ def cut_thresholds(
 def in_domain(
     mlat: np.ndarray, glon: np.ndarray, thresholds: pd.DataFrame, sector_deg: int = 30
 ) -> np.ndarray:
-    """True where |AACGM MLat| is at or above the sector threshold from `cut_thresholds`."""
+    """True where |mlat| is at or above that sector's threshold (from cut_thresholds)"""
     m = np.asarray(mlat, dtype=float)
     hemi = np.where(m >= 0, "N", "S")
     sector = (np.mod(np.asarray(glon, dtype=float), 360) // sector_deg * sector_deg).astype(int)
@@ -290,19 +289,18 @@ def in_domain(
 
 
 # --------------------------------------------------------------------------------------
-# Two cut regimes: retention map, weights, storm-only cells (user-approved 2026-11-25)
+# the two download cuts: retention map, weights and storm only cells
 # --------------------------------------------------------------------------------------
 DOMAIN_MIN_ABS_AACGM = 45.0
-STORM_ONLY_R = 0.25  # cells where the old cut kept < 25% of samples: madrigal40 rows dropped
-# Highest |AACGM| the old |Madrigal mlat| >= 40 cut can reach (max per-sector threshold in
-# notebook 02 is 61.9 deg). Above it nothing was removed, so r = 1 by construction, however
-# sparse the G2+ sample of the cell. Deviation approved by the user 2026-11-26 (CLAUDE.md).
+STORM_ONLY_R = 0.25  # cells where the old cut kept < 25%, madrigal40 rows get dropped there
+# the old cut cant reach above this |aacgm| (highest sector threshold in nb 02 was 61.9).
+# so above it nothing got removed and r = 1, even if we barely have data there
 OLD_CUT_MAX_REACH = 62.0
 CELL_KEYS = ["hemi", "mlat_bin", "mlt_bin", "sat"]
 
 
 def cell_index(mlat: pd.Series, mlt: pd.Series) -> pd.DataFrame:
-    """Retention-map cell of each sample: hemi (N/S), 1-deg |AACGM| bin, 1-h MLT bin."""
+    """which cell each sample is in: hemisphere, 1 deg mlat bin, 1 h mlt bin"""
     m = np.asarray(mlat, dtype=float)
     return pd.DataFrame(
         {
@@ -316,14 +314,11 @@ def cell_index(mlat: pd.Series, mlt: pd.Series) -> pd.DataFrame:
 def retention_map(
     uncut: pd.DataFrame, min_n: int = 50, max_reach: float | None = OLD_CUT_MAX_REACH
 ) -> pd.DataFrame:
-    """Fraction r of samples the |Madrigal mlat| >= 40 cut keeps, per cell and satellite.
+    """r = fraction of samples the old madrigal mlat >= 40 cut keeps, per cell + satellite.
 
-    `uncut` holds 10-s bins from the G2+ re-download (cut only on |AACGM| >= 45) with columns
-    mlat (AACGM), mlt, sat, mad40_frac (from `aggregate_ssj`). r is the mean of mad40_frac.
-    Cells with fewer than `min_n` bins for a satellite use the all-satellite value of the cell
-    (`pooled` = True); cells still below `min_n` get r = NaN. Cells at or above
-    `max_reach` |AACGM| get r = 1 (the old cut cannot remove anything there; `above_reach`).
-    Returns CELL_KEYS, n, r, pooled, above_reach.
+    worked out from the G2+ re-download which wasnt cut that way (needs mlat, mlt, sat,
+    mad40_frac). if a satellite has under min_n bins in a cell we use all satellites
+    together (pooled), if thats still too few r = NaN. above max_reach r is just 1.
     """
     c = cell_index(uncut["mlat"], uncut["mlt"]).assign(
         sat=uncut["sat"].to_numpy(), k=uncut["mad40_frac"].to_numpy(dtype=float)
@@ -334,7 +329,7 @@ def retention_map(
     sparse = per.n < min_n
     per["pooled"] = sparse
     per["r"] = per.r.where(~sparse, per.r_pool.where(per.n_pool >= min_n))
-    # satellite/cell combinations never seen in G2+ files but present in the pooled table
+    # add satellite + cell combos that only show up in the pooled table
     sats = sorted(c.sat.unique())
     extra = pool.merge(pd.DataFrame({"sat": sats}), how="cross")
     extra = extra.merge(per[CELL_KEYS], on=CELL_KEYS, how="left", indicator=True)
@@ -355,15 +350,12 @@ def regime_weights(
     storm_only_r: float = STORM_ONLY_R,
     max_reach: float | None = OLD_CUT_MAX_REACH,
 ) -> pd.DataFrame:
-    """Domain, retention and final weight for DMSP 10-s rows under the two cut regimes.
+    """adds r, storm_only_cell, in_domain and the final weight to the DMSP 10 s rows.
 
-    `df` needs mlat (AACGM), mlt, sat, cut_regime (`aacgm45` / `madrigal40`) and
-    weight_stratum. Adds r, storm_only_cell, in_domain and weight:
-    - r = 1 at |AACGM| >= max_reach (also for cells absent from `rmap`);
-    - storm_only_cell: below max_reach with r < storm_only_r or undefined;
-    - in_domain: |AACGM| >= 45, and for madrigal40 rows not a storm-only cell;
-    - weight = weight_stratum x (1 / r for madrigal40 rows, 1 for aacgm45 rows); NaN outside
-      the domain.
+    - r = 1 above max_reach
+    - storm_only_cell = below max_reach and r < 0.25 (or no r at all)
+    - in_domain = |mlat| >= 45, and for madrigal40 rows not in a storm only cell
+    - weight = stratum weight x 1/r for madrigal40 rows (x 1 for aacgm45), NaN outside
     """
     out = df.copy()
     cells = cell_index(out["mlat"], out["mlt"]).assign(sat=out["sat"].to_numpy())
@@ -373,7 +365,7 @@ def regime_weights(
     if max_reach is not None:
         r = np.where(absm >= max_reach, 1.0, r)
     out["r"] = r
-    out["storm_only_cell"] = above & ~(r >= storm_only_r)  # NaN r counts as storm-only
+    out["storm_only_cell"] = above & ~(r >= storm_only_r)  # NaN r counts as storm only too
     m40 = (out["cut_regime"] == "madrigal40").to_numpy()
     out["in_domain"] = above & ~(m40 & out["storm_only_cell"].to_numpy())
     inv_r = np.where(m40, 1.0 / np.where(r > 0, r, np.nan), 1.0)
@@ -382,12 +374,11 @@ def regime_weights(
 
 
 def location_cut_check(g2: pd.DataFrame, min_n: int = 30) -> pd.DataFrame:
-    """Is removal by the old cut ignorable within a cell? Uses G2+ 10-s bins (aacgm45 regime).
+    """checks if the old cut removed samples with different flux than the ones it kept.
 
-    Per cell (CELL_KEYS without sat), compares log10 energy flux of bins the old cut keeps
-    (mad40_frac == 1) with bins it removes (mad40_frac == 0): weighted medians (weight_stratum),
-    their difference (dex), and a two-sample KS test. Cells with fewer than `min_n` bins on
-    either side are skipped.
+    per cell, compares log flux of kept vs removed G2+ bins (weighted medians, the
+    difference, and a KS test). if they match then removing by location is fine.
+    cells with under min_n bins on either side get skipped.
     """
     from scipy.stats import ks_2samp
 
@@ -419,7 +410,7 @@ def location_cut_check(g2: pd.DataFrame, min_n: int = 30) -> pd.DataFrame:
 
 
 def weighted_quantile(x: pd.Series | np.ndarray, w: pd.Series | np.ndarray, q: float) -> float:
-    """Quantile q of x with non-negative weights w (NaNs in x or w are ignored)."""
+    """weighted quantile q of x, ignores NaNs"""
     x, w = np.asarray(x, dtype=float), np.asarray(w, dtype=float)
     ok = np.isfinite(x) & np.isfinite(w) & (w > 0)
     if not ok.any():
@@ -433,10 +424,9 @@ def weighted_quantile(x: pd.Series | np.ndarray, w: pd.Series | np.ndarray, q: f
 def zero_flux_sat_days(
     df: pd.DataFrame, min_abs_mlat: float = DOMAIN_MIN_ABS_AACGM, min_bins: int = 100
 ) -> pd.DataFrame:
-    """Satellite-days whose electron energy flux is exactly 0 in every 10-s bin at
-    |AACGM| >= `min_abs_mlat` (instrument or processing fault, not a quiet day; user decision
-    2026-11-26). Needs columns sat, time, mlat, eflux_mw_m2. Days with fewer than `min_bins`
-    such bins are not judged. Returns sat, day, bins."""
+    """finds satellite days where the flux is exactly 0 the whole day above min_abs_mlat.
+    thats a broken instrument not a quiet day so they get dropped. needs at least
+    min_bins bins to count. returns sat, day, bins"""
     d = df[np.abs(df["mlat"].to_numpy(dtype=float)) >= min_abs_mlat]
     g = d.assign(day=d["time"].dt.floor("D")).groupby(["sat", "day"], observed=True)["eflux_mw_m2"]
     st = g.agg(bins="size", mx="max").reset_index()
@@ -445,7 +435,8 @@ def zero_flux_sat_days(
 
 
 def drop_sat_days(df: pd.DataFrame, bad: pd.DataFrame) -> pd.DataFrame:
-    """Remove every row of the listed (sat, day) pairs."""
+    """removes all rows for the given (sat, day) pairs"""
+
     if bad.empty:
         return df
     key = df["time"].dt.floor("D")

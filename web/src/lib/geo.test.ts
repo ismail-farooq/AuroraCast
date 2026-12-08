@@ -1,9 +1,9 @@
+// tests for geo.ts (globe math, sun position, distances) and a few mock source helpers
 import { describe, expect, it } from 'vitest'
 import { bearingDeg, compass, distanceKm, elevationDeg, latLonToVec3, maxGroundRangeKm, subsolarPoint, sunElevationDeg, vec3ToLatLon } from './geo'
 import { boundaryFromCells, mockOvalCells, toDipole } from '../mock/mockSource'
 
-// The expected numbers match the Python implementation (tests/test_color.py), which these
-// functions port.
+// expected numbers come from the python version of these functions
 describe('geo', () => {
   it('round-trips lat/lon through vectors', () => {
     for (const [lat, lon] of [[0, 0], [65, -147], [-45, 170], [89, 10]]) {
@@ -18,7 +18,7 @@ describe('geo', () => {
     expect(maxGroundRangeKm(110)).toBeGreaterThan(1160)
     expect(maxGroundRangeKm(110)).toBeLessThan(1195)
     expect(maxGroundRangeKm(110, 10)).toBeLessThan(maxGroundRangeKm(110, 0))
-    // elevation is the inverse: at the max range for 10 deg, elevation is 10 deg
+    // elevation is the reverse, at the max range for 10 deg we should get 10 deg back
     expect(elevationDeg(110, maxGroundRangeKm(110, 10))).toBeCloseTo(10, 3)
   })
 
@@ -32,7 +32,7 @@ describe('geo', () => {
   it('distance and bearing', () => {
     expect(distanceKm(0, 0, 0, 1)).toBeCloseTo(111.19, 1)
     expect(compass(bearingDeg(60, 10, 70, 10))).toBe('N')
-    const b = bearingDeg(60, 10, 60, 20) // great circle along a parallel starts north of east
+    const b = bearingDeg(60, 10, 60, 20) // great circle along a parallel starts a bit north of east
     expect(b).toBeGreaterThan(80)
     expect(b).toBeLessThan(90)
   })

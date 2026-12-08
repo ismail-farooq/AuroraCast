@@ -1,45 +1,31 @@
-"""Aurora color physics: a PARAMETRIC approximation, not NCAR GLOW.
+"""aurora color model. takes electron energy flux Q and mean energy <E> and works out
+what color the aurora would be.
 
-There is no ground-truth dataset for aurora color. Everything here is a physics-derived
-estimate computed from precipitating electron energy flux Q and mean energy <E>. UI, README
-and model card must say so.
+IMPORTANT: theres no real dataset of aurora colors so this is only an estimate from
+physics. the website, README and model card all have to say that.
 
-Why parametric: NCAR GLOW needs a Fortran compiler (none on the dev machine) and Docker was not
-running when notebook 06 was built (2026-11-25). GLOW via Docker is the planned upgrade, and
-every parameter below marked ASSUMPTION should be re-checked against it.
+wanted to use NCAR GLOW but couldnt install it (needs fortran, docker wasnt running),
+so this is a simpler version. anything marked ASSUMPTION is a guess that should be
+checked against GLOW later.
 
-Model chain
-1. Atmosphere: NRLMSIS 2.x via `pymsis` at a fixed reference state (65 N, local midnight,
-   equinox, F10.7 = 150, Ap = 15).
-2. Energy deposition: continuous slowing down of electrons with the relativistic Bethe
-   collision stopping power of air (ICRU Report 37 form; air Z/A = 0.49919, I = 85.7 eV, NIST),
-   isotropic downward pitch angles, no scattering broadening (a known simplification: real
-   profiles are broader and peak slightly higher). Maxwellian spectrum
-   phi(E) ~ E exp(-E/E0), so <E> = 2 E0 (Kaeppler et al. 2015, eq. 5).
-3. Ionization: 35 eV per ion pair (Porter et al. 1976, as used by Artamonov et al. 2016).
-4. Emissions (volume emission rate profiles):
-   - 427.8 nm N2+ 1NG: proportional to deposited energy (Dalgarno et al. 1965). Column
-     normalised to 210 R per mW m^-2 (Rees & Luckey 1974, quoted in Kaeppler et al. 2015).
-     Measured values span 220-280 and 256 +/- 125 R per mW m^-2 (same source), about +/-25%.
-   - 557.7 nm O(1S), radiative lifetime 0.74 s; 630.0 nm O(1D), lifetime 110 s (Kaeppler et
-     al. 2015, Table 1). Production is proportional to the local ionization rate times the
-     atomic-oxygen fraction (ASSUMPTION: a proxy for direct impact plus energy transfer).
-     Collisional quenching follows A / (A + sum k_i n_i), with the rate coefficients below
-     (ASSUMPTION; literature-typical forms, unverified here).
-   - Production efficiencies EPS_1S and EPS_1D are CALIBRATED (ASSUMPTION) so that, at
-     <E> = 5 keV, I(557.7)/I(427.8) = 4.0 and I(630.0)/I(427.8) = 0.2. Those targets sit inside
-     observed substorm ranges of ~1.7-6.5 and ~0.07-1 reported for Zhongshan Station
-     (secondary source, unverified). Checks that were NOT used for calibration are in
-     notebook 06: 557.7 nm peak 100-120 km and 630.0 nm peak 220-300 km (Omholt 1971, quoted
-     in Ellingsen et al. 2021), I(630)/I(557.7) > 1 for ~0.5 keV cusp-like precipitation
-     (Ellingsen et al. 2021), and I(557.7)/I(427.8) falling as energy rises.
-5. Display color: two renderings, both labelled estimates.
-   - camera: sum of line spectra through the CIE 1931 2-deg colour-matching functions ->
-     XYZ -> linear sRGB, with brightness on a log scale.
-   - eye (dark-adapted): luminance from a photopic/scotopic mix. Chroma fades below a
-     cone-vision threshold (ASSUMPTION: color fully visible above 10 kR of 557.7 nm-equivalent
-     photopic luminance, none below 1 kR), so faint aurora renders grey-green and red is
-     nearly invisible (scotopic V'(630 nm) = 0.003).
+steps:
+1. atmosphere from NRLMSIS (pymsis), one fixed setup: 65N, midnight, equinox,
+   F10.7 = 150, Ap = 15
+2. how deep electrons get and where they dump their energy (bethe stopping power for
+   air, no scattering so real profiles would be a bit wider). maxwellian spectrum so
+   <E> = 2 E0 (kaeppler 2015)
+3. 35 eV per ion pair (porter 1976)
+4. the 3 main lines:
+   - blue 427.8 nm, follows the energy dumped, 210 R per mW m^-2 (rees & luckey 1974)
+   - green 557.7 nm and red 630.0 nm from oxygen. they get quenched by collisions
+     lower down (rate constants are ASSUMPTIONS). how much of each gets made is tuned
+     (ASSUMPTION) so green/blue = 4 at 5 keV and red/green = 1.5 at 0.5 keV.
+     notebook 06 checks it against stuff that wasnt used for tuning (peak heights,
+     green/blue dropping as energy goes up)
+5. turning it into RGB, 2 versions:
+   - camera: lines -> CIE 1931 color matching -> sRGB, brightness on a log scale
+   - eye: faint aurora looks grey-green to the eye and red is basically invisible, so
+     color fades in between 1 kR and 10 kR (ASSUMPTION)
 """
 
 from __future__ import annotations
@@ -50,55 +36,52 @@ from functools import lru_cache
 import numpy as np
 
 # --------------------------------------------------------------------------------------
-# Constants
+# constants
 # --------------------------------------------------------------------------------------
 ME_C2_EV = 510998.95
 K_BETHE_MEV_CM2_G = 0.307075 / 2  # 2 pi r_e^2 m_e c^2 N_A  [MeV cm^2 / mol]
 AIR_Z_OVER_A = 0.49919  # NIST
 AIR_I_EV = 85.7  # NIST mean excitation energy of dry air
-EV_PER_ION_PAIR = 35.0  # Porter et al. 1976
+EV_PER_ION_PAIR = 35.0  # porter 1976
 ERG_PER_EV = 1.602176634e-12
-R_4278_PER_MW_M2 = 210.0  # Rees & Luckey 1974 via Kaeppler et al. 2015
-TAU_1S_S = 0.74  # O(1S) radiative lifetime (Kaeppler et al. 2015, Table 1)
-TAU_1D_S = 110.0  # O(1D) radiative lifetime (same)
+R_4278_PER_MW_M2 = 210.0  # rees & luckey 1974 (from kaeppler 2015)
+TAU_1S_S = 0.74  # how long O(1S) lasts before glowing green, kaeppler 2015
+TAU_1D_S = 110.0  # same for O(1D) (red)
 R_EARTH_KM = 6371.0
 LINES_NM = (427.8, 557.7, 630.0)
 
-# Calibration targets for the production efficiencies (ASSUMPTION, see module docstring)
+# tuning targets for green and red (ASSUMPTION, see top of file)
 CAL_EAVG_KEV = 5.0
 CAL_G_OVER_B = 4.0
 CAL_EAVG_RED_KEV = 0.5
 CAL_R_OVER_G = 1.5
 
-# Eye-rendering thresholds (ASSUMPTION): photopic 557.7 nm-equivalent luminance in rayleigh
+# when the eye starts seeing color, in rayleigh (ASSUMPTION)
 EYE_COLOR_FULL_R = 10_000.0
 EYE_COLOR_NONE_R = 1_000.0
 
 
 def k_o1d_n2(t: np.ndarray) -> np.ndarray:
-    """O(1D) + N2 quenching, cm^3 s^-1 (ASSUMPTION: 2.0e-11 exp(107.8/T))."""
+    """quenching rate of O(1D) by N2 (ASSUMPTION)"""
     return 2.0e-11 * np.exp(107.8 / t)
 
 
 def k_o1d_o2(t: np.ndarray) -> np.ndarray:
-    """O(1D) + O2 quenching, cm^3 s^-1 (ASSUMPTION: 2.9e-11 exp(67.5/T))."""
+    """quenching rate of O(1D) by O2 (ASSUMPTION)"""
     return 2.9e-11 * np.exp(67.5 / t)
 
 
 def k_o1s_o2(t: np.ndarray) -> np.ndarray:
-    """O(1S) + O2 quenching, cm^3 s^-1 (ASSUMPTION: 4.0e-12 exp(-865/T))."""
+    """quenching rate of O(1S) by O2 (ASSUMPTION)"""
     return 4.0e-12 * np.exp(-865.0 / t)
 
 
 # --------------------------------------------------------------------------------------
-# Electron stopping power and range in air
+# how fast electrons lose energy in air
 # --------------------------------------------------------------------------------------
 def bethe_stopping_air(e_ev: np.ndarray) -> np.ndarray:
-    """Collision mass stopping power of air for electrons, eV cm^2 g^-1 (ICRU 37 Bethe form).
-
-    The density-effect correction is neglected (it matters only well above 1 MeV). Below
-    about 300 eV the Bethe log is floored at 1, where the formula is no longer accurate.
-    """
+    """energy an electron loses per g/cm^2 of air (bethe formula), eV cm^2 g^-1.
+    not accurate below ~300 eV so the log term is floored at 1 there"""
     t = np.asarray(e_ev, dtype=float) / ME_C2_EV
     beta2 = 1.0 - 1.0 / (1.0 + t) ** 2
     lnarg = t**2 * (t + 2.0) / (2.0 * (AIR_I_EV / ME_C2_EV) ** 2)
@@ -109,22 +92,23 @@ def bethe_stopping_air(e_ev: np.ndarray) -> np.ndarray:
 
 @lru_cache(maxsize=1)
 def _range_table() -> tuple[np.ndarray, np.ndarray]:
+    """table of energy vs how far an electron gets (cached)"""
     e = np.logspace(np.log10(10.0), np.log10(2e6), 4000)
     s = bethe_stopping_air(e)
     inv = 1.0 / s
     r = np.concatenate([[0.0], np.cumsum(0.5 * (inv[1:] + inv[:-1]) * np.diff(e))])
-    r += e[0] / s[0]  # range below the first grid energy
+    r += e[0] / s[0]  # bit of range below the first energy
     return e, r
 
 
 def csda_range_air(e_ev: np.ndarray) -> np.ndarray:
-    """CSDA range of electrons in air, g cm^-2."""
+    """how far an electron of energy e gets in air, g cm^-2"""
     e, r = _range_table()
     return np.interp(np.log(e_ev), np.log(e), r)
 
 
 def energy_from_range(r_gcm2: np.ndarray) -> np.ndarray:
-    """Inverse of `csda_range_air`; 0 where the residual range is non-positive."""
+    """opposite of csda_range_air, energy left for a given range. 0 if its stopped"""
     e, r = _range_table()
     rr = np.asarray(r_gcm2, dtype=float)
     out = np.exp(np.interp(rr, r, np.log(e)))
@@ -132,11 +116,11 @@ def energy_from_range(r_gcm2: np.ndarray) -> np.ndarray:
 
 
 # --------------------------------------------------------------------------------------
-# Atmosphere and deposition kernel
+# atmosphere + where the energy goes
 # --------------------------------------------------------------------------------------
 @dataclass(frozen=True)
 class Atmosphere:
-    """Neutral atmosphere on an altitude grid (cm^-3, g cm^-3, K)."""
+    """the atmosphere at each altitude: N2, O2, O densities, mass density and temperature"""
 
     alt_km: np.ndarray
     n_n2: np.ndarray
@@ -147,11 +131,11 @@ class Atmosphere:
 
     @property
     def column_above(self) -> np.ndarray:
-        """Vertical mass column above each altitude, g cm^-2 (top of grid = 0)."""
+        """how much air is above each altitude in g cm^-2"""
         dz = np.diff(self.alt_km) * 1e5
         mid = 0.5 * (self.rho[1:] + self.rho[:-1]) * dz
         c = np.concatenate([np.cumsum(mid[::-1])[::-1], [0.0]])
-        # mass above the top of the grid, assuming the same scale height continues
+        # add the air above the top of the grid (assumes it keeps thinning the same way)
         h = (self.alt_km[-1] - self.alt_km[-2]) * 1e5 / np.log(self.rho[-2] / self.rho[-1])
         return c + self.rho[-1] * h
 
@@ -160,7 +144,7 @@ class Atmosphere:
 def reference_atmosphere(
     alt_top_km: int = 600, f107: float = 150.0, ap: float = 15.0
 ) -> Atmosphere:
-    """NRLMSIS 2.x profile at 65 N, 0 E, 2015-03-20 22:00 UT (about local midnight)."""
+    """gets the fixed reference atmosphere from NRLMSIS (65N, 0E, march 2015 around midnight)"""
     import pymsis
 
     alt = np.arange(60.0, alt_top_km + 1.0, 1.0)
@@ -175,7 +159,7 @@ def reference_atmosphere(
         n_n2=out[:, v.N2] * m3_to_cm3,
         n_o2=out[:, v.O2] * m3_to_cm3,
         n_o=out[:, v.O] * m3_to_cm3,
-        rho=out[:, v.MASS_DENSITY] * 1e-3,  # kg m^-3 -> g cm^-3
+        rho=out[:, v.MASS_DENSITY] * 1e-3,  # kg m^-3 to g cm^-3
         temp=out[:, v.TEMPERATURE],
     )
 
@@ -185,16 +169,15 @@ ENERGY_GRID_EV = np.logspace(np.log10(50.0), np.log10(1.0e5), 80)
 
 @lru_cache(maxsize=4)
 def deposition_kernel(n_mu: int = 12) -> np.ndarray:
-    """Energy deposited per unit altitude by one electron of each grid energy (eV cm^-1),
-    for an isotropic downward flux (cosine weighting), CSDA, no scattering.
-    Shape (len(ENERGY_GRID_EV), n_alt). Each row is renormalised to conserve the electron's
-    energy within the grid (energy deposited below 60 km is negligible above ~0.5 keV).
+    """for each electron energy, how much energy it drops at each altitude (eV cm^-1).
+    electrons come in from all downward angles. each row is scaled so the total equals
+    the electron's energy. shape (n energies, n altitudes)
     """
     atm = reference_atmosphere()
     x_v = atm.column_above
     mu, w = np.polynomial.legendre.leggauss(n_mu)
     mu, w = 0.5 * (mu + 1.0), 0.5 * w
-    w = w * mu / np.sum(w * mu)  # flux (cosine) weighting of an isotropic intensity
+    w = w * mu / np.sum(w * mu)  # weight angles by cos since thats how flux works
     k = np.zeros((len(ENERGY_GRID_EV), len(atm.alt_km)))
     r0 = csda_range_air(ENERGY_GRID_EV)
     for i, e0 in enumerate(ENERGY_GRID_EV):
@@ -211,22 +194,22 @@ def deposition_kernel(n_mu: int = 12) -> np.ndarray:
 
 
 def maxwellian_number_flux(eavg_kev: float, q_mw_m2: float) -> np.ndarray:
-    """Number flux per energy-grid bin (cm^-2 s^-1) of a Maxwellian with mean energy `eavg_kev`
-    (E0 = <E>/2) carrying energy flux `q_mw_m2` (= erg cm^-2 s^-1)."""
+    """number of electrons in each energy bin for a maxwellian with the given mean energy,
+    scaled so the total energy flux = q_mw_m2"""
     e0 = eavg_kev * 1e3 / 2.0
     e = ENERGY_GRID_EV
     de = np.gradient(e)
-    phi = e * np.exp(-e / e0) * de  # unnormalised number per bin
+    phi = e * np.exp(-e / e0) * de  # not scaled yet
     q_ev = q_mw_m2 / ERG_PER_EV
     return phi * q_ev / np.sum(phi * e)
 
 
 # --------------------------------------------------------------------------------------
-# Emissions
+# emissions
 # --------------------------------------------------------------------------------------
 @dataclass(frozen=True)
 class Emission:
-    """Column brightness (rayleigh) and peak altitude (km) of the three lines."""
+    """brightness (rayleigh) and peak height (km) of the blue, green and red lines"""
 
     i4278: float
     i5577: float
@@ -238,6 +221,7 @@ class Emission:
 
 
 def _raw_profiles(eavg_kev: float, q_mw_m2: float) -> dict[str, np.ndarray]:
+    """emission vs altitude for each line, before scaling"""
     atm = reference_atmosphere()
     dep = maxwellian_number_flux(eavg_kev, q_mw_m2) @ deposition_kernel()  # eV cm^-3 s^-1
     q_ion = dep / EV_PER_ION_PAIR
@@ -249,30 +233,30 @@ def _raw_profiles(eavg_kev: float, q_mw_m2: float) -> dict[str, np.ndarray]:
     q1d = a1d / (a1d + k_o1d_n2(t) * atm.n_n2 + k_o1d_o2(t) * atm.n_o2)
     return {
         "dep": dep,
-        "b": q_ion * f_n2,  # shape only; column = 210 R per mW m^-2 deposited
-        # O(1S): mainly energy transfer from N2(A) to O, so production ~ q x f_N2 x f_O (ASSUMPTION)
+        "b": q_ion * f_n2,  # just the shape, total gets set to 210 R per mW m^-2
+        # green mostly comes from N2 passing energy to O (ASSUMPTION)
         "g": q_ion * f_n2 * f_o * q1s,  # x EPS_1S
-        # O(1D): direct impact on O (plus processes that scale with it), ~ q x f_O (ASSUMPTION)
+        # red from electrons hitting O directly (ASSUMPTION)
         "r": q_ion * f_o * q1d,  # x EPS_1D
     }
 
 
 def _column_r(v: np.ndarray) -> float:
+    """adds up a profile over altitude, gives rayleigh"""
     alt_cm = reference_atmosphere().alt_km * 1e5
     return float(1e-6 * np.trapezoid(v, alt_cm))
 
 
 def _deposited_mw_m2(p: dict[str, np.ndarray]) -> float:
-    return _column_r(p["dep"]) * 1e6 * ERG_PER_EV  # eV cm^-2 s^-1 -> mW m^-2
+    """total energy dumped in the atmosphere in mW m^-2"""
+    return _column_r(p["dep"]) * 1e6 * ERG_PER_EV  # eV cm^-2 s^-1 to mW m^-2
 
 
 @lru_cache(maxsize=1)
 def efficiencies() -> tuple[float, float]:
-    """(EPS_1S, EPS_1D): calibrated O(1S)/O(1D) production efficiencies (ASSUMPTION).
-
-    EPS_1S sets I(557.7)/I(427.8) = CAL_G_OVER_B at <E> = CAL_EAVG_KEV. EPS_1D sets
-    I(630.0)/I(557.7) = CAL_R_OVER_G at <E> = CAL_EAVG_RED_KEV, which encodes the
-    published statement that ~0.5 keV cusp precipitation has I(630)/I(557.7) > 1.
+    """the tuning numbers for green and red (ASSUMPTION).
+    green set so green/blue = 4 at 5 keV, red set so red/green = 1.5 at 0.5 keV
+    (low energy aurora is known to be more red than green)
     """
     p = _raw_profiles(CAL_EAVG_KEV, 1.0)
     i_b = R_4278_PER_MW_M2 * _deposited_mw_m2(p)
@@ -283,16 +267,17 @@ def efficiencies() -> tuple[float, float]:
 
 
 def emissions(eavg_kev: float, q_mw_m2: float) -> Emission:
-    """Column brightness and peak altitude of 427.8, 557.7, 630.0 nm for a Maxwellian
-    precipitation with mean energy `eavg_kev` and energy flux `q_mw_m2`."""
+    """brightness and peak height of the blue, green and red lines for a given mean
+    energy and energy flux"""
     e1s, e1d = efficiencies()
     p = _raw_profiles(eavg_kev, q_mw_m2)
-    b_col = R_4278_PER_MW_M2 * _deposited_mw_m2(p)  # 427.8 nm tied to deposited energy
+    b_col = R_4278_PER_MW_M2 * _deposited_mw_m2(p)  # blue just follows the energy dumped
     b_scale = b_col / max(_column_r(p["b"]), 1e-300)
     v = {"427.8": p["b"] * b_scale, "557.7": p["g"] * e1s, "630.0": p["r"] * e1d}
     alt = reference_atmosphere().alt_km
 
     def peak(x: np.ndarray) -> float:
+        """height where a profile is highest"""
         return float(alt[int(np.argmax(x))]) if np.any(x > 0) else float("nan")
 
     return Emission(
@@ -303,25 +288,27 @@ def emissions(eavg_kev: float, q_mw_m2: float) -> Emission:
 
 
 # --------------------------------------------------------------------------------------
-# Display color
+# turning it into a color
 # --------------------------------------------------------------------------------------
 @lru_cache(maxsize=1)
 def _line_xyz() -> np.ndarray:
+    """XYZ color of 1 R of each line"""
     import colour
 
     cmf = colour.MSDS_CMFS["CIE 1931 2 Degree Standard Observer"]
-    # Rayleigh counts photons; colour matching acts on radiant power. Weight each line by its
-    # photon energy relative to 557.7 nm (hc/lambda), so 1 R of 557.7 keeps unit weight.
+    # rayleigh counts photons but color matching wants power, so weight by photon energy
+    # (relative to green so green stays at 1)
     return np.array([cmf[w] * (557.7 / w) for w in LINES_NM])  # (3 lines, XYZ)
 
 
 @lru_cache(maxsize=1)
 def _line_lef() -> tuple[np.ndarray, np.ndarray]:
+    """how bright each line looks to the eye in daylight vs night vision"""
     from colour.colorimetry import SDS_LEFS
 
     ph = SDS_LEFS["CIE 1924 Photopic Standard Observer"]
     sc = SDS_LEFS["CIE 1951 Scotopic Standard Observer"]
-    energy = np.array([557.7 / w for w in LINES_NM])  # photon -> energy weighting, as above
+    energy = np.array([557.7 / w for w in LINES_NM])  # same photon energy weighting as above
     return (
         np.array([float(ph[w]) for w in LINES_NM]) * energy,
         np.array([float(sc[w]) for w in LINES_NM]) * energy,
@@ -338,21 +325,20 @@ _XYZ_TO_SRGB = np.array(
 
 
 def _srgb_gamma(c: np.ndarray) -> np.ndarray:
+    """linear rgb to normal sRGB (gamma)"""
     c = np.clip(c, 0.0, 1.0)
     return np.where(c <= 0.0031308, 12.92 * c, 1.055 * c ** (1 / 2.4) - 0.055)
 
 
 def brightness_scale(lum_r: float, lo_r: float = 100.0, hi_r: float = 100_000.0) -> float:
-    """Log brightness mapping for display: 0 at `lo_r`, 1 at `hi_r` (rayleigh)."""
+    """brightness for display on a log scale, 0 at lo_r and 1 at hi_r"""
     if lum_r <= lo_r:
         return 0.0
     return float(min(np.log10(lum_r / lo_r) / np.log10(hi_r / lo_r), 1.0))
 
 
 def camera_rgb(i_lines: np.ndarray) -> tuple[float, float, float]:
-    """Camera-like sRGB (0-1): the line spectrum through CIE 1931 colour matching. The
-    chromaticity is exact for the three lines; brightness is log-mapped (100 R -> 0,
-    100 kR -> 1)."""
+    """rgb (0-1) like a camera would see it. brightness goes from 0 at 100 R to 1 at 100 kR"""
     i = np.asarray(i_lines, dtype=float)
     xyz = i @ _line_xyz()
     if xyz[1] <= 0:
@@ -365,12 +351,11 @@ def camera_rgb(i_lines: np.ndarray) -> tuple[float, float, float]:
 
 
 def eye_rgb(i_lines: np.ndarray) -> tuple[float, float, float]:
-    """Dark-adapted-eye sRGB estimate (0-1). Luminance blends scotopic and photopic weights.
-    Saturation is zero below 1 kR photopic 557.7 nm-equivalent luminance and full above 10 kR
-    (ASSUMPTION)."""
+    """rgb (0-1) like your eye would see it at night. under 1 kR its basically grey,
+    over 10 kR you get full color (ASSUMPTION)"""
     i = np.asarray(i_lines, dtype=float)
     v_ph, v_sc = _line_lef()
-    l_ph = float(i @ v_ph / v_ph[1])  # 557.7 nm-equivalent rayleigh
+    l_ph = float(i @ v_ph / v_ph[1])  # in green equivalent rayleigh
     l_sc = float(i @ v_sc / v_sc[1])
     s = float(
         np.clip(
@@ -387,22 +372,23 @@ def eye_rgb(i_lines: np.ndarray) -> tuple[float, float, float]:
     chroma = _XYZ_TO_SRGB @ (xyz / max(xyz.max(), 1e-12))
     chroma = np.clip(chroma, 0.0, None)
     chroma = chroma / max(chroma.max(), 1e-12)
-    grey = np.array([0.80, 0.86, 0.82])  # faint aurora looks grey with a faint green tinge
+    grey = np.array([0.80, 0.86, 0.82])  # faint aurora is greyish with a bit of green
     lin = (1 - s) * grey + s * chroma
     rgb = _srgb_gamma(lin * brightness_scale(lum, lo_r=300.0, hi_r=100_000.0))
     return tuple(float(x) for x in rgb)
 
 
 # --------------------------------------------------------------------------------------
-# Lookup table
+# lookup table
 # --------------------------------------------------------------------------------------
 LUT_EAVG_KEV = np.logspace(np.log10(0.1), np.log10(30.0), 31)
 LUT_Q_MW_M2 = np.logspace(-2, 2, 25)
 
 
 def build_lut() -> dict[str, np.ndarray]:
-    """Emission/color LUT on (eavg, Q). Brightness scales linearly with Q in this model, so
-    profiles are computed once per energy and scaled."""
+    """builds a table of brightness and color for a grid of mean energy x flux, so the
+    website doesnt have to run the physics. brightness is just proportional to Q so each
+    energy only needs one run"""
     ne, nq = len(LUT_EAVG_KEV), len(LUT_Q_MW_M2)
     out = {k: np.zeros((ne, nq)) for k in ("i4278", "i5577", "i6300", "h4278", "h5577", "h6300")}
     out["rgb_camera"] = np.zeros((ne, nq, 3))
@@ -426,7 +412,8 @@ def build_lut() -> dict[str, np.ndarray]:
 def lut_lookup(
     lut: dict[str, np.ndarray], eavg_kev: np.ndarray, q_mw_m2: np.ndarray, key: str
 ) -> np.ndarray:
-    """Bilinear lookup in log(eavg), log(Q) with clamping at the table edges."""
+    """reads a value out of the table, interpolating in log space. stays at the edge values
+    if you go outside the table"""
     le, lq = np.log(lut["eavg_kev"]), np.log(lut["q_mw_m2"])
     x = np.interp(
         np.log(np.clip(eavg_kev, lut["eavg_kev"][0], lut["eavg_kev"][-1])), le, np.arange(len(le))
@@ -445,13 +432,13 @@ def lut_lookup(
 
 
 # --------------------------------------------------------------------------------------
-# Visibility geometry and twilight
+# how far away you can see it + is it dark
 # --------------------------------------------------------------------------------------
 def max_ground_range_km(h_km: float, min_elev_deg: float = 0.0) -> float:
-    """Ground distance from an observer to the sub-point of an emission at height `h_km`
-    seen at elevation `min_elev_deg` (spherical Earth, no refraction)."""
+    """how far away (km along the ground) aurora at height h_km can be and still be at
+    least min_elev_deg above your horizon"""
     re, e = R_EARTH_KM, np.radians(min_elev_deg)
-    # angle at Earth's centre: theta = arccos(re cos e / (re + h)) - e
+    # angle at the centre of the earth
     theta = np.arccos(re * np.cos(e) / (re + h_km)) - e
     return float(re * theta)
 
@@ -459,11 +446,10 @@ def max_ground_range_km(h_km: float, min_elev_deg: float = 0.0) -> float:
 def sun_elevation_deg(
     time_utc: np.datetime64 | str, lat: np.ndarray, lon: np.ndarray
 ) -> np.ndarray:
-    """Solar elevation (deg, no refraction) from the NOAA low-precision algorithm
-    (declination and equation of time from the fractional year; error ~0.5 deg or less)."""
+    """how high the sun is in the sky in degrees (NOAA's simple formula, good to ~0.5 deg)"""
     t = np.datetime64(time_utc, "s")
     day0 = t.astype("datetime64[Y]")
-    doy = (t - day0).astype("timedelta64[s]").astype(float) / 86400.0  # fractional day of year
+    doy = (t - day0).astype("timedelta64[s]").astype(float) / 86400.0  # day of year with decimals
     year = int(str(day0)[:4])
     ndays = 366 if (year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)) else 365
     g = 2 * np.pi / ndays * doy
@@ -482,5 +468,6 @@ def sun_elevation_deg(
 def is_dark(
     time_utc: np.datetime64 | str, lat: np.ndarray, lon: np.ndarray, sun_max_deg: float = -12.0
 ) -> np.ndarray:
-    """True where the sun is below `sun_max_deg` (default nautical-twilight end, -12 deg)."""
+    """True if its dark enough, ie sun below -12 deg by default"""
+
     return sun_elevation_deg(time_utc, lat, lon) < sun_max_deg

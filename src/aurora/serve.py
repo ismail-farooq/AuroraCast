@@ -1,25 +1,22 @@
-"""Live serving: SWPC/GFZ/DONKI feeds -> features -> predictions -> one JSON snapshot.
+"""the live part. grabs the live space weather feeds, builds the features, runs the
+models and saves everything into one JSON snapshot that the website/API reads.
 
-Used by the single poller process (`api/poller.py`); FastAPI workers only read the snapshot
-(CLAUDE.md, 2026-11-25). Everything the models see is built with the same functions as in
-training (`aurora.features`), from inputs the live system has (live parity, 2026-11-24):
+only the poller (api/poller.py) runs this, the API just reads the snapshot file.
+features use the exact same functions as training so nothing gets out of sync.
 
-- Solar wind: SWPC RTSW 1-min mag + wind from the *active* L1 spacecraft (~24 h of history),
-  shifted to the bow-shock nose with `coords.flat_delay_s` (X from the RTSW ephemeris, Vx from
-  the wind feed), then averaged onto a 1-min grid; hourly means (>= 30 of 60 min) feed the
-  Kp/Dst models.
-- Kp: SWPC planetary Kp (estimated, 3-h, labelled by interval start). Training: GFZ definitive.
-- Dst: SWPC copy of Kyoto quick-look Dst, labelled by hour start (verified 2026-11-27 against
-  Kyoto's own table: tag 12:00 = Kyoto hour 13 = 12-13 UT). The current hour is partial; the
-  features only use completed hours. Training: OMNI Dst.
-- F10.7: *adjusted* (1 AU) daily flux, as in training (OMNI F10.7 = GFZ F10.7adj on 99.1% of
-  days). Source: the GFZ daily file (current to yesterday); days it lacks are filled from the
-  SWPC noon observed flux x r^2 (r = Sun-Earth distance, AU). Verified 2026-11-27: SWPC noon
-  = GFZ observed within 0.5 sfu; GFZ adjusted / observed = r^2 within 0.0023.
-- CMEs: NASA DONKI CME API, last `DONKI_DAYS` days.
+where each input comes from live:
+- solar wind: NOAA SWPC real time solar wind from whichever L1 satellite is active
+  (~24 h of 1 min data). gets shifted to the bow shock with coords.flat_delay_s.
+  hourly averages (need 30+ min of data) go to the kp/dst models
+- kp: SWPC planetary kp (3 h). training used GFZ's final kp
+- dst: SWPC's copy of the kyoto dst, labelled by the start of the hour. current hour
+  isnt finished so its not used
+- f10.7: the adjusted one (same as training). from GFZ, and if GFZ doesnt have the day
+  yet we use the SWPC noon value x r^2 (checked, they match within 0.5 sfu)
+- CMEs: NASA DONKI, last 12 days
 
-Flux and mean-energy predictions use the reference satellite `REFERENCE_SAT` (see the model
-card) on a 1 x 1 deg geographic grid, limited to the analysis domain |AACGM| >= 45 deg.
+flux and mean energy are predicted for satellite F17 (see model card) on a 1x1 deg
+grid, only where |aacgm| >= 45.
 """
 
 from __future__ import annotations
@@ -46,19 +43,19 @@ from aurora.cleaning import DOMAIN_MIN_ABS_AACGM
 
 ROOT = Path(__file__).resolve().parents[2]
 SWPC = io.SWPC
-REFERENCE_SAT = 17  # F17: see model card ("Reference satellite")
+REFERENCE_SAT = 17  # F17, explained in the model card
 GRID_STEP_DEG = 1.0
-GRID_MIN_ABS_GEO_LAT = 30.0  # geographic cells below this never reach |AACGM| >= 45
-DISPLAY_MIN_FLUX = 0.05  # mW m^-2; cells below are left out of the payload (quiet-band floor)
-HOURLY_MIN_MINUTES = 30  # an hourly solar-wind mean needs >= 30 of its 60 minutes
-DONKI_DAYS = 12  # covers the 240-h look-back of `cme_hours_since` and Enlil arrivals
-LEAD_MIN_MINUTES = 10  # offer a "lead" frame only if propagation gives >= 10 min ahead
+GRID_MIN_ABS_GEO_LAT = 30.0  # below 30 deg geographic you never get to aacgm 45 anyway
+DISPLAY_MIN_FLUX = 0.05  # mW m^-2, cells under this arent sent to save space
+HOURLY_MIN_MINUTES = 30  # hourly average needs at least 30 of the 60 minutes
+DONKI_DAYS = 12  # enough for the 240 h CME lookback
+LEAD_MIN_MINUTES = 10  # only show a "lead" (future) map if we're 10+ min ahead
 SNAPSHOT_VERSION = 1
 
 
 @dataclass(frozen=True)
 class Feed:
-    """One live source: URL, refresh period (s) and payload kind ('json' or 'text')."""
+    """one live feed: its url, how often to refresh it (s) and if its json or text"""
 
     url: str
     every_s: int
@@ -78,16 +75,18 @@ FEEDS: dict[str, Feed] = {
 
 
 # --------------------------------------------------------------------------------------
-# Fetchers (network for the poller, recorded files for tests)
+# fetchers (internet for the real poller, saved files for tests)
 # --------------------------------------------------------------------------------------
 class HttpFetcher:
-    """Fetch a feed over HTTP. DONKI gets the NASA key from the environment (never logged)."""
+    """downloads a feed from the internet. DONKI needs the NASA key from .env"""
 
     def __init__(self) -> None:
+        """loads .env and opens a requests session"""
         io._load_dotenv()
         self.session = io.session()
 
     def __call__(self, name: str, now: datetime) -> object:
+        """downloads one feed by name"""
         feed = FEEDS[name]
         params = None
         if name == "donki_cme":
@@ -102,12 +101,14 @@ class HttpFetcher:
 
 
 class FixtureFetcher:
-    """Read recorded feed responses `<dir>/<name>.json.gz` / `<name>.txt.gz` (tests, demos)."""
+    """reads saved copies of the feeds instead of downloading (for tests)"""
 
     def __init__(self, directory: Path) -> None:
+        """directory = folder with the saved .json.gz / .txt.gz files"""
         self.dir = Path(directory)
 
     def __call__(self, name: str, now: datetime) -> object:
+        """reads one saved feed"""
         kind = FEEDS[name].kind
         p = self.dir / f"{name}.{'txt' if kind == 'text' else 'json'}.gz"
         with gzip.open(p, "rt", encoding="utf-8") as f:
@@ -115,17 +116,16 @@ class FixtureFetcher:
 
 
 # --------------------------------------------------------------------------------------
-# Parsing and propagation
+# reading the feeds + shifting the solar wind
 # --------------------------------------------------------------------------------------
 def rtsw_to_bsn(
     mag: list[dict], wind: list[dict], ephem: list[dict], x_bsn_re: float = coords.NOMINAL_BSN_X_RE
 ) -> tuple[pd.DataFrame, dict]:
-    """Active-spacecraft RTSW at L1 -> 1-min solar wind at the bow-shock nose (BSN).
+    """takes the live L1 solar wind and shifts it to when it hits the bow shock.
 
-    Each L1 minute t is moved to t + dt with dt = (X_sc - X_bsn) / |Vx| (`coords.flat_delay_s`),
-    rounded to the minute, and minutes landing on the same BSN minute are averaged. Returns a
-    frame indexed by BSN minute with `features.SW_COLS` plus `source`, and metadata (spacecraft,
-    newest L1 time, mean delay).
+    each minute gets moved forward by the travel time (coords.flat_delay_s), and if two
+    land on the same minute they get averaged. returns the shifted 1 min data and some
+    info (which spacecraft, newest time, average delay).
     """
     m, w, e = io.parse_rtsw(mag), io.parse_rtsw(wind), io.parse_rtsw(ephem)
     if m.empty or w.empty:
@@ -154,7 +154,7 @@ def rtsw_to_bsn(
     )
     df["source"] = m["source"].reindex(df.index).fillna(df.pop("src_w"))
     df = df.apply(lambda c: pd.to_numeric(c, errors="coerce") if c.name != "source" else c)
-    # spacecraft X (Re) from the hourly ephemeris, interpolated in time (same spacecraft only)
+    # where the spacecraft is (X in Re), from the hourly position feed
     e = e.drop_duplicates("time", keep="last").set_index("time")
     x_re = pd.to_numeric(e["x_gse"], errors="coerce") / coords.RE_KM
     xi = np.interp(
@@ -182,8 +182,8 @@ def rtsw_to_bsn(
 
 
 def hourly_from_1min(sw: pd.DataFrame, min_minutes: int = HOURLY_MIN_MINUTES) -> pd.DataFrame:
-    """OMNI-hourly-like frame (time = hour start) for `features.hourly_sw_features`:
-    by/bz GSM, b_mag_avg_nt (mean |B|), v, n, T; an hour needs `min_minutes` valid minutes."""
+    """averages the 1 min solar wind into hours so it looks like the OMNI hourly data
+    the kp/dst models trained on. an hour needs min_minutes of data"""
     cols = {"by_gsm_nt": "by_gsm_nt", "bz_gsm_nt": "bz_gsm_nt", "b_mag_nt": "b_mag_avg_nt",
             "v_kms": "v_kms", "n_cc": "n_cc", "t_k": "t_k"}  # fmt: skip
     g = sw[list(cols)].resample("1h")
@@ -192,28 +192,28 @@ def hourly_from_1min(sw: pd.DataFrame, min_minutes: int = HOURLY_MIN_MINUTES) ->
 
 
 def parse_swpc_kp(records: list[dict]) -> pd.Series:
-    """SWPC planetary Kp JSON -> Kp (float, thirds) indexed by 3-h interval start (UTC)."""
+    """reads the SWPC kp json into a series by time"""
     d = pd.DataFrame.from_records(records)
     t = pd.to_datetime(d["time_tag"], utc=True)
     return pd.Series(pd.to_numeric(d["Kp"], errors="coerce").to_numpy(), index=t).dropna()
 
 
 def parse_swpc_dst(records: list[dict]) -> pd.Series:
-    """SWPC Kyoto Dst JSON -> Dst (nT) indexed by hour start (UTC)."""
+    """reads the SWPC dst json into a series by time"""
     d = pd.DataFrame.from_records(records)
     t = pd.to_datetime(d["time_tag"], utc=True)
     return pd.Series(pd.to_numeric(d["dst"], errors="coerce").to_numpy(), index=t).dropna()
 
 
 def sun_earth_distance_au(days: pd.DatetimeIndex) -> np.ndarray:
-    """Sun-Earth distance (AU) from day of year, r = 1 - e cos(2 pi (doy - 4) / 365.256)."""
+    """distance from the sun in AU for each day (earths orbit isnt a perfect circle)"""
     doy = pd.DatetimeIndex(days).dayofyear.to_numpy()
     return 1.0 - 0.01672 * np.cos(2 * np.pi * (doy - 4) / 365.256)
 
 
 def f107_adjusted_daily(gfz_text: str, swpc_records: list[dict]) -> tuple[pd.Series, dict]:
-    """Daily adjusted F10.7 (sfu, index = UTC day start): GFZ F10.7adj where published, else the
-    SWPC noon observed flux x r^2. Returns the series and per-day source counts."""
+    """daily f10.7 (adjusted). uses GFZ when it has the day, otherwise SWPC noon x r^2.
+    returns the series and how many days came from each"""
     g = io.parse_gfz_kp(_io.StringIO(gfz_text))
     g = g.groupby(g.time.dt.floor("1D"))["f107adj"].first()
     g = g[g > 0]
@@ -234,14 +234,14 @@ def f107_adjusted_daily(gfz_text: str, swpc_records: list[dict]) -> tuple[pd.Ser
 
 
 # --------------------------------------------------------------------------------------
-# Models
+# loading the models
 # --------------------------------------------------------------------------------------
 MANIFEST = ROOT / "models" / "deploy_manifest.json"
 
 
 @dataclass
 class Bundle:
-    """The deployed models: split B flux and mean energy (+ flux CQR) and the 8 Kp/Dst models."""
+    """all the models we serve: flux, mean energy, flux intervals and the 8 kp/dst models"""
 
     flux: object
     eavg: object
@@ -251,7 +251,7 @@ class Bundle:
 
 
 def sha256_file(path: Path) -> str:
-    """Hex SHA-256 of a file, read in 1 MB blocks."""
+    """sha256 hash of a file"""
     h = hashlib.sha256()
     with open(path, "rb") as f:
         for block in iter(lambda: f.read(1 << 20), b""):
@@ -260,10 +260,8 @@ def sha256_file(path: Path) -> str:
 
 
 def verify_manifest(man: dict, base: Path) -> None:
-    """Check every file in the manifest's `sha256` map exists under `base` with that hash.
-
-    Raises FileNotFoundError / ValueError naming every bad file, so a partial or corrupted
-    upload stops the poller at startup instead of serving wrong predictions.
+    """checks every model file exists and matches its hash in the manifest.
+    errors out if not, better to crash at startup than serve a broken model
     """
     hashes = man.get("sha256") or {}
     if not hashes:
@@ -277,8 +275,7 @@ def verify_manifest(man: dict, base: Path) -> None:
 
 
 def load_bundle(manifest: Path = MANIFEST, verify: bool = True) -> Bundle:
-    """Load the models listed in `models/deploy_manifest.json` (paths relative to models/),
-    after checking their sha256 hashes (`verify_manifest`)."""
+    """loads all the models in models/deploy_manifest.json (checks hashes first)"""
     import lightgbm as lgb
 
     man = json.loads(Path(manifest).read_text(encoding="utf-8"))
@@ -287,6 +284,7 @@ def load_bundle(manifest: Path = MANIFEST, verify: bool = True) -> Bundle:
         verify_manifest(man, base)
 
     def booster(rel: str):
+        """loads one lightgbm model"""
         return lgb.Booster(model_file=str(base / rel))
 
     kd = {t: (booster(v["model"]), M.CQR.load(base / v["cqr"])) for t, v in man["kpdst"].items()}
@@ -295,14 +293,14 @@ def load_bundle(manifest: Path = MANIFEST, verify: bool = True) -> Bundle:
 
 
 # --------------------------------------------------------------------------------------
-# Prediction
+# predictions
 # --------------------------------------------------------------------------------------
 _GRID_CACHE: dict[str, tuple[np.ndarray, ...]] = {}
 
 
 def geo_grid(day: pd.Timestamp, step: float = GRID_STEP_DEG) -> tuple[np.ndarray, ...]:
-    """Geographic cell centres with |lat| >= GRID_MIN_ABS_GEO_LAT and their AACGM mlat/mlon
-    at 110 km (coefficients for `day`), limited to |AACGM| >= the analysis domain. Cached."""
+    """the lat/lon grid we predict on plus each cell's magnetic coords. only keeps cells
+    with |aacgm| >= 45. cached since it only changes daily"""
     key = f"{pd.Timestamp(day):%Y-%m-%d}/{step}"
     if key not in _GRID_CACHE:
         lat = np.arange(-90 + step / 2, 90, step)
@@ -319,8 +317,8 @@ def geo_grid(day: pd.Timestamp, step: float = GRID_STEP_DEG) -> tuple[np.ndarray
 
 
 def predict_oval(bundle: Bundle, inp: F.FeatureInputs, t: pd.Timestamp) -> dict:
-    """Flux (point + 90% CQR interval, Kp-binned) and mean energy on the geographic grid at
-    time `t`, plus the equatorward boundary per hemisphere and longitude."""
+    """the aurora map for time t: flux (with 90% range) and mean energy for each cell,
+    plus the bottom edge of the oval"""
     la, lo, mlat, mlon = geo_grid(t.floor("1D"))
     mlt = coords.mlt_from_mlon(pd.Series([t] * len(mlon)), mlon)
     tl = F.time_level_flux_features(inp, pd.DatetimeIndex([t]))
@@ -342,9 +340,8 @@ def predict_oval(bundle: Bundle, inp: F.FeatureInputs, t: pd.Timestamp) -> dict:
 
 
 def boundaries(la, lo, f, flo, fhi, threshold: float = O.BOUNDARY_THRESHOLD) -> list[dict]:
-    """Equatorward boundary per hemisphere and geographic longitude: the lowest |lat| in the
-    domain where predicted flux >= `threshold`. `lat_lo`/`lat_hi` use the upper/lower ends of the
-    per-cell 90% flux intervals (not a calibrated interval for the boundary itself)."""
+    """bottom edge of the oval for each longitude = lowest |lat| where flux >= threshold.
+    lat_lo/lat_hi use the ends of the flux ranges, so theyre a rough range not a proper one"""
     out = []
     df = pd.DataFrame({"lat": la, "lon": lo, "f": f, "flo": flo, "fhi": fhi})
     df["hemi"] = np.where(df.lat >= 0, "N", "S")
@@ -352,6 +349,7 @@ def boundaries(la, lo, f, flo, fhi, threshold: float = O.BOUNDARY_THRESHOLD) -> 
     for (h, lon), g in df.groupby(["hemi", "lon"], sort=True):
 
         def edge(col: str, g=g) -> float | None:
+            """lowest |lat| where this column passes the threshold"""
             v = g.alat[g[col] >= threshold]
             return float(v.min()) if len(v) else None
 
@@ -365,7 +363,7 @@ def boundaries(la, lo, f, flo, fhi, threshold: float = O.BOUNDARY_THRESHOLD) -> 
 
 
 def predict_kpdst(bundle: Bundle, inp: F.FeatureInputs, hourly: pd.DataFrame, t0: pd.Timestamp):
-    """Kp and Dst forecasts issued at hour boundary `t0` with 90% CQR intervals (Kp-binned)."""
+    """kp and dst forecasts made at hour t0, with 90% ranges"""
     hs = F.hourly_sw_features(hourly)
     row = hs[hs.time == t0].drop(columns="time").reset_index(drop=True)
     if row.empty:
@@ -382,6 +380,7 @@ def predict_kpdst(bundle: Bundle, inp: F.FeatureInputs, hourly: pd.DataFrame, t0
 
 
 def _window(tgt: str, t0: pd.Timestamp) -> dict:
+    """what time period a forecast target covers"""
     if tgt.endswith("_1h"):
         return {"start": t0, "end": t0 + pd.Timedelta(hours=1), "horizon_h": 1, "kind": "hour"}
     k = int(tgt[-1])
@@ -390,16 +389,17 @@ def _window(tgt: str, t0: pd.Timestamp) -> dict:
 
 
 def _num(v):
+    """float rounded to 4 places, or None if its NaN"""
     v = float(v)
     return None if not np.isfinite(v) else round(v, 4)
 
 
 # --------------------------------------------------------------------------------------
-# One poll cycle
+# one round of polling
 # --------------------------------------------------------------------------------------
 @dataclass
 class FeedState:
-    """Last successful payload of a feed and the outcome of the last attempt."""
+    """last good data from a feed + what happened last time we tried"""
 
     payload: object = None
     fetched_at: datetime | None = None
@@ -408,13 +408,15 @@ class FeedState:
 
 
 class LiveState:
-    """Feed cache shared across poll cycles: each feed is refreshed when its period elapses."""
+    """keeps the latest data from every feed between polls"""
 
     def __init__(self, fetch: Callable[[str, datetime], object]) -> None:
+        """fetch = the function used to get a feed (internet or saved files)"""
         self.fetch = fetch
         self.feeds = {n: FeedState() for n in FEEDS}
 
     def refresh(self, now: datetime, force: bool = False) -> None:
+        """refetches any feed thats due (or all of them if force)"""
         for name, feed in FEEDS.items():
             st = self.feeds[name]
             due = st.attempted_at is None or (now - st.attempted_at).total_seconds() >= feed.every_s
@@ -423,13 +425,13 @@ class LiveState:
             st.attempted_at = now
             try:
                 st.payload, st.fetched_at, st.error = self.fetch(name, now), now, None
-            except Exception as exc:  # keep the last good payload, report the failure
+            except Exception as exc:  # keep the old data and just save the error
                 st.error = f"{type(exc).__name__}: {exc}"[:300]
 
 
 def build_snapshot(state: LiveState, bundle: Bundle, now: datetime) -> dict:
-    """Features and predictions from the cached feeds. Never raises for a single failed feed:
-    the failure is reported and the affected outputs are left out or NaN."""
+    """builds the full snapshot (conditions, maps, kp/dst forecasts, feed status).
+    if one feed is down it doesnt crash, it just notes it and leaves those bits empty"""
     p = {n: s.payload for n, s in state.feeds.items()}
     notes: list[str] = []
     t_now = pd.Timestamp(now).tz_convert("UTC").floor("min")
@@ -458,7 +460,7 @@ def build_snapshot(state: LiveState, bundle: Bundle, now: datetime) -> dict:
     kpdst, kpdst_x = predict_kpdst(bundle, inp, hourly_from_1min(sw), t0)
 
     last = sw[F.SW_COLS].dropna(how="all")
-    cur = last.iloc[-30:].mean()  # 30-min mean at the BSN (what the flux model sees)
+    cur = last.iloc[-30:].mean()  # last 30 min average, same as what the model uses
     conditions = {
         "time": newest_bsn,
         "window_min": 30,
@@ -504,6 +506,7 @@ def build_snapshot(state: LiveState, bundle: Bundle, now: datetime) -> dict:
 
 
 def _json_default(o):
+    """lets json.dump handle timestamps and numpy numbers"""
     if isinstance(o, pd.Timestamp | datetime):
         return None if pd.isna(o) else pd.Timestamp(o).tz_convert("UTC").isoformat()
     if isinstance(o, np.integer | np.floating):
@@ -512,7 +515,7 @@ def _json_default(o):
 
 
 def write_snapshot(snap: dict, path: Path) -> None:
-    """Atomic write: temp file in the same directory, then os.replace."""
+    """saves the snapshot to a temp file then renames it, so the API never reads half a file"""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".snap_", suffix=".json")
@@ -522,13 +525,14 @@ def write_snapshot(snap: dict, path: Path) -> None:
 
 
 def now_utc() -> datetime:
+    """current time in UTC"""
     return datetime.now(UTC)
 
 
 def boundary_at(oval: dict, lat: float, lon: float) -> dict:
-    """Predicted equatorward boundary near a location (snapshot oval frame): the boundary at the
-    nearest grid longitude in the location's hemisphere, and whether the location is poleward of
-    it (inside or under the predicted precipitation region)."""
+    """for a given lat/lon, finds the oval edge at the nearest longitude and says if the
+    place is under/inside the oval (poleward of the edge)"""
+
     hemi = "N" if lat >= 0 else "S"
     pts = [b for b in oval["boundary"] if b["hemi"] == hemi]
     if not pts:
