@@ -57,6 +57,7 @@ Thumbs.db
 # reports/: only the latest reports are tracked (user request 2026-11-27); everything else,
 # figures included, stays local
 reports/*
+!reports/data_quality_01.md
 !reports/data_quality_02.md
 !reports/eda_03.md
 !reports/evaluation_07.md
