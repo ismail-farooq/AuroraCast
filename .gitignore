@@ -62,6 +62,7 @@ reports/*
 !reports/eda_03.md
 !reports/evaluation_07.md
 !reports/unsupervised_05.md
+!reports/AuroraCast_report.pdf
 
 # notebooks/: only the executed .ipynb files are tracked (user decision 2026-11-27). The jupytext
 # .py pairs stay local; `make notebooks` recreates a missing one from its .ipynb.
