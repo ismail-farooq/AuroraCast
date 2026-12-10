@@ -11,6 +11,7 @@ Ismail Farooq
 - [The data](#the-data)
 - [How aurora forecasts are made in the real world](#how-aurora-forecasts-are-made-in-the-real-world)
 - ⭐ **[The notebooks](#the-notebooks) – the main part of the project**
+  - 📄 **[Project report (PDF)](report/AuroraCast_report.pdf)**
 - [Data science components](#data-science-components)
 - [Chatbot (RAG) – local only](#chatbot-rag--local-only)
 - [Experiment tracking with MLflow](#experiment-tracking-with-mlflow)
