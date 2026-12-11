@@ -35,7 +35,6 @@ export default function App() {
   const [tick, setTick] = useState(0)
   const [observer, setObserver] = useState<{ lat: number; lon: number } | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const [panelOpen, setPanelOpen] = useState(true)
 
   useEffect(() => {
     loadLut().then(setLut).catch((e) => setError(String(e)))
@@ -105,9 +104,6 @@ export default function App() {
             {stale ? 'DELAYED' : 'LIVE'}<span className="long"> · solar wind {age(cond?.age.ageSeconds ?? null)}</span>
           </span>
         )}
-        <button className="toggle" onClick={() => setPanelOpen((o) => !o)} aria-expanded={panelOpen}>
-          {panelOpen ? 'Hide panel' : 'Show panel'}
-        </button>
       </header>
       <main className="globe-wrap">
         <div className="where-wrap">
@@ -123,17 +119,15 @@ export default function App() {
         </div>
         {error && <div className="error">{error}</div>}
       </main>
-      {panelOpen && (
-        <aside className="panel">
-          <div className="where-mobile">
-            <WhereToLookPanel s={summary} frameLabel={frameLabel} />
-          </div>
-          <ObserverPanel a={answer} />
-          <ForecastPanel pts={kp} frames={frames} frame={frame} setFrame={setFrame} time={time} />
-          <ConditionsPanel c={cond} />
-          {(source.chat || source.isMock) && <ChatPanel source={source} />}
-        </aside>
-      )}
+      <aside className="panel">
+        <div className="where-mobile">
+          <WhereToLookPanel s={summary} frameLabel={frameLabel} />
+        </div>
+        <ObserverPanel a={answer} />
+        <ForecastPanel pts={kp} frames={frames} frame={frame} setFrame={setFrame} time={time} />
+        <ConditionsPanel c={cond} />
+        {(source.chat || source.isMock) && <ChatPanel source={source} />}
+      </aside>
     </div>
   )
 }

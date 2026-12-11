@@ -46,16 +46,6 @@
   color: #ffcf7a;
   border: 1px solid #8a5a12;
 }
-.toggle {
-  margin-left: auto;
-  background: #0f1a27;
-  color: #cfe0f0;
-  border: 1px solid #253547;
-  border-radius: 6px;
-  padding: 5px 10px;
-  font-size: 12px;
-  cursor: pointer;
-}
 
 .globe-wrap {
   grid-area: globe;
@@ -474,9 +464,6 @@ input[type='range'] {
   }
   .badge .long {
     display: none;
-  }
-  .toggle {
-    white-space: nowrap;
   }
 }
 
