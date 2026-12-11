@@ -7,7 +7,7 @@ Ismail Farooq
 
 ## Project video
 
-https://github.com/user-attachments/assets/e99a728b-7eac-4004-818c-6eba7a512fb7
+https://github.com/user-attachments/assets/fb662d04-f172-48d9-9344-32e6eff4e218
 
 Higher quality (1080p): [docs/AuroraCast_video.mp4](docs/AuroraCast_video.mp4)
 
