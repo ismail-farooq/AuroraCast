@@ -39,6 +39,7 @@ from aurora import coords, io
 from aurora import features as F
 from aurora import models as M
 from aurora import oval as O
+from aurora.boundary import boundary_at  # noqa: F401  (re-exported for serve.boundary_at callers)
 from aurora.cleaning import DOMAIN_MIN_ABS_AACGM
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -527,23 +528,3 @@ def write_snapshot(snap: dict, path: Path) -> None:
 def now_utc() -> datetime:
     """current time in UTC"""
     return datetime.now(UTC)
-
-
-def boundary_at(oval: dict, lat: float, lon: float) -> dict:
-    """for a given lat/lon, finds the oval edge at the nearest longitude and says if the
-    place is under/inside the oval (poleward of the edge)"""
-
-    hemi = "N" if lat >= 0 else "S"
-    pts = [b for b in oval["boundary"] if b["hemi"] == hemi]
-    if not pts:
-        return {"hemi": hemi, "boundary_lat": None, "poleward": False}
-    b = min(pts, key=lambda p: abs(((p["lon"] - lon + 180) % 360) - 180))
-    edge = b["lat"]
-    return {
-        "hemi": hemi,
-        "grid_lon": b["lon"],
-        "boundary_lat": edge,
-        "boundary_lat_range": [b["lat_lo"], b["lat_hi"]],
-        "poleward": edge is not None and abs(lat) >= abs(edge),
-        "degrees_from_boundary": None if edge is None else round(abs(lat) - abs(edge), 1),
-    }

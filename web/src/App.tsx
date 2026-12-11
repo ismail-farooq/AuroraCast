@@ -11,10 +11,12 @@ import { MockSource } from './mock/mockSource'
 import './App.css'
 
 const API_URL: string | undefined = import.meta.env.VITE_API_URL
-// static json files from github actions (api/export.py), no server so no chat
+// static json files from github actions (api/export.py). the chat then searches in the browser
+// and calls the site's own /api/chat function (or VITE_CHAT_URL)
 const DATA_URL: string | undefined = import.meta.env.VITE_DATA_URL
+const CHAT_URL: string | undefined = import.meta.env.VITE_CHAT_URL
 const source: DataSource = DATA_URL
-  ? new ApiSource(DATA_URL, { staticFiles: true })
+  ? new ApiSource(DATA_URL, { staticFiles: true, chatUrl: CHAT_URL })
   : API_URL
     ? new ApiSource(API_URL)
     : new MockSource()

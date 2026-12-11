@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import threading
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -185,23 +184,17 @@ def create_app(
     @app.post("/api/chat", response_model=S.ChatResponse)
     def chat(req: S.ChatRequest) -> S.ChatResponse:
         """the chatbot. only endpoint that calls something outside (groq)"""
-        try:
-            from rag import chat as C
+        from rag import chat as C
 
+        try:
             r = C.answer(req.message, [h.model_dump() for h in req.history], snap=store.get())
         except RuntimeError as exc:  # no key or model set up
             raise HTTPException(503, str(exc)) from exc
         except Exception as exc:  # groq errors, turn them into something readable
-            status = getattr(exc, "status_code", None)
-            if status == 429:
-                m = re.search(r"try again in ([\dhms.]+)", str(exc))
-                wait = f" Try again in {m.group(1).rstrip('.')}." if m else ""
-                raise HTTPException(
-                    429, f"The chat model's Groq rate limit is reached.{wait}"
-                ) from exc
-            if status is not None:
-                raise HTTPException(502, f"Groq API error (HTTP {status}).") from exc
-            raise
+            err = C.http_error(exc)
+            if err is None:
+                raise
+            raise HTTPException(*err) from exc
         return S.ChatResponse(answer=r.answer, citations=r.citations, tool_calls=r.tool_calls,
                               model=r.model)  # fmt: skip
 

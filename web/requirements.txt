@@ -1,0 +1,3 @@
+# python packages for the chat function (api/chat.py) on vercel, same versions as .venv
+fastapi==0.165.0
+groq==1.7.0

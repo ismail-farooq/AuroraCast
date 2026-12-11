@@ -140,6 +140,13 @@ class ChatRequest(BaseModel):
     history: list[ChatTurn] = Field(default_factory=list, max_length=20)
 
 
+class BrowserChatRequest(ChatRequest):
+    """what the vercel site sends: the question plus the chunks its in-browser search
+    picked, by id (the server fills in their text, so callers cant inject sources)"""
+
+    chunk_ids: list[str] = Field(default_factory=list, max_length=12)
+
+
 class Citation(Out):
     """a source the chatbot used"""
 

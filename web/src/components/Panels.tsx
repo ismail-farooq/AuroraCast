@@ -349,12 +349,19 @@ export function ChatPanel({ source }: { source: DataSource }) {
             )}
           </div>
         ))}
-        {busy && <p className="meta">Thinking…</p>}
+        {busy && (
+          <p className="meta">
+            {source.prepareChat && turns.filter((t) => t.role === 'user').length === 1
+              ? 'Searching… (the first question loads a ~25 MB search model)'
+              : 'Thinking…'}
+          </p>
+        )}
       </div>
       <form className="chat-input" onSubmit={send}>
         <input
           value={text}
           onChange={(e) => setText(e.target.value)}
+          onFocus={() => source.prepareChat?.()}
           disabled={!source.chat || busy}
           maxLength={2000}
           placeholder={source.chat ? 'e.g. Can I see the aurora in Oslo tonight?' : 'Chat not available'}

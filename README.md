@@ -20,7 +20,7 @@ Higher quality (1080p): [docs/AuroraCast_video.mp4](docs/AuroraCast_video.mp4)
   - 📄 **[Project report (PDF)](reports/AuroraCast_report.pdf)**
   - 🎬 **[Project video (8 min)](#project-video)**
 - [Data science components](#data-science-components)
-- [Chatbot (RAG) – local only](#chatbot-rag--local-only)
+- [Chatbot (RAG)](#chatbot-rag)
 - [Experiment tracking with MLflow](#experiment-tracking-with-mlflow)
 - [How to download and run it](#how-to-download-and-run-it)
 - [Training results](#training-results)
@@ -178,7 +178,7 @@ GitHub without running anything.
 | **Experiment tracking** | Every training run is logged with its settings and scores | MLflow (`mlflow/mlflow.db`) |
 | **Deployment** | The trained models run on live data every 15 minutes and the results are shown on the website | `api/poller.py`, `src/aurora/serve.py`, `api/export.py`, `.github/workflows/forecast.yml`, `web/` |
 
-## Chatbot (RAG) – local only
+## Chatbot (RAG)
 
 AuroraCast also has a chatbot, **"Ask about space weather"**, that answers questions in plain
 language. It uses retrieval-augmented generation (RAG):
@@ -190,13 +190,21 @@ language. It uses retrieval-augmented generation (RAG):
   storms that started under similar conditions (`find_analog_storms`).
 - **Language model:** `openai/gpt-oss-120b`, served by Groq.
 
-**It only works when the project is run locally.** The free website has no server: it only shows
-forecast files that GitHub Actions updates every 15 minutes. The chatbot needs a server that
-stays running with about 1 GB of memory for the embedding model, and hosting one costs money, so
-the chat panel is hidden on the live site.
+**On the live site** there is no server with the vector database, so the search runs in your
+browser with [transformers.js](https://huggingface.co/docs/transformers.js): the question is
+embedded with an ONNX copy of the same model (all-MiniLM-L6-v2, about 23 MB, downloaded the
+first time you click the chat box) and compared with the 9,358 indexed chunks, using the same
+routing rules as `rag/route.py`. Only the IDs of the chosen chunks go to a small FastAPI function
+on Vercel (`web/api/chat.py`), which adds their text, runs the same chat loop (`rag/chat.py`) on
+Groq and returns the answer. The forecast tools read a small `chat_snapshot.json` that GitHub
+Actions publishes with the other forecast files. On the 38 retrieval questions of the eval, the
+browser search finds the right document as often as the local ChromaDB search (89.5% in the top
+3, 100% in the top 6). The function has a simple per-visitor message limit.
 
-To try it, follow [How to download and run it](#how-to-download-and-run-it) below,
-including the optional chatbot steps.
+To run the full version locally, follow [How to download and run it](#how-to-download-and-run-it)
+below, including the optional chatbot steps. After rebuilding the index, `make web-chat`
+(`python -m rag.export_web`) regenerates the browser index and the function's files before a
+Vercel deploy.
 
 ![The chatbot answering "Can I see the aurora in Tromsø tonight?" using the live forecast](docs/chatbot.jpg)
 

@@ -25,3 +25,7 @@ dist-ssr
 
 .vercel
 .env*.local
+
+# made by python -m rag.export_web (chatbot index + function copies)
+public/rag/
+api/_vendor/

@@ -62,6 +62,9 @@ deploy-manifest:  ## record which model files are served (models/deploy_manifest
 web:
 	cd web && npm run dev
 
+web-chat:  ## pack the chatbot index + function files for the vercel site (after rag.index)
+	$(PY) -m rag.export_web
+
 test:
 	$(PY) -m pytest
 	$(PY) -m ruff check src api rag tests scripts

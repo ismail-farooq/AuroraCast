@@ -99,4 +99,6 @@ export interface DataSource {
   oval(frame: FrameId): Promise<OvalGrid>
   /** send a chat message. the mock and static modes dont have this */
   chat?(message: string, history: ChatTurn[]): Promise<ChatReply>
+  /** start loading whatever the chat needs (the static site's search model) before the first question */
+  prepareChat?(): void
 }

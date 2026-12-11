@@ -27,6 +27,7 @@ FILES = {
     "/api/sources": "sources.json",
     "/api/model": "model.json",
 }
+CHAT_SNAPSHOT = "chat_snapshot.json"  # for the vercel chat function, not the website
 
 
 def export_static(snapshot: Path, out: Path) -> list[str]:
@@ -49,6 +50,13 @@ def export_static(snapshot: Path, out: Path) -> list[str]:
         r.raise_for_status()
         (out / name).write_text(json.dumps(r.json(), separators=(",", ":")), encoding="utf-8")
         written.append(name)
+    # small snapshot for the chatbot's tools on the vercel site (web/api/chat.py)
+    from rag.tools import chat_snapshot
+
+    snap = json.loads(Path(snapshot).read_text(encoding="utf-8"))
+    (out / CHAT_SNAPSHOT).write_text(json.dumps(chat_snapshot(snap), default=str,
+                                                separators=(",", ":")), encoding="utf-8")  # fmt: skip
+    written.append(CHAT_SNAPSHOT)
     return written
 
 

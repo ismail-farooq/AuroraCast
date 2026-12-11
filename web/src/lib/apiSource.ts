@@ -1,6 +1,8 @@
 // gets the real data. either from the FastAPI server (VITE_API_URL) or from the static
 // json files github actions publishes (VITE_DATA_URL, made by api/export.py).
-// static mode has no chatbot since theres no server
+// in static mode (the vercel site) the chatbot searches in the browser (browserRag.ts) and
+// posts the picked chunk ids to the site's own /api/chat function
+import { chunkIdsFor, loadRag } from './browserRag'
 import type { ChatReply, ChatTurn, Conditions, DataSource, Frame, FrameId, KpForecastPoint, OvalCell, OvalGrid } from './types'
 
 interface ApiAge {
@@ -37,14 +39,24 @@ export class ApiSource implements DataSource {
   isMock = false
   name: string
   chat?: (message: string, history: ChatTurn[]) => Promise<ChatReply>
+  prepareChat?: () => void
   private base: string
   private staticFiles: boolean
-  /** base = api or static files url. chat only gets turned on for the api */
-  constructor(base: string, opts: { staticFiles?: boolean } = {}) {
+  /** base = api or static files url. chatUrl = where /api/chat is in static mode (same site by default) */
+  constructor(base: string, opts: { staticFiles?: boolean; chatUrl?: string } = {}) {
     this.base = base.replace(/\/$/, '')
     this.staticFiles = opts.staticFiles ?? false
     this.name = this.staticFiles ? `static forecast files ${this.base}` : `API ${this.base}`
-    if (!this.staticFiles) this.chat = (message, history) => this.postChat(message, history)
+    if (!this.staticFiles) {
+      this.chat = (message, history) => this.postChat(this.base, message, history)
+    } else {
+      const chatBase = (opts.chatUrl ?? '').replace(/\/$/, '')
+      this.prepareChat = () => void loadRag().catch(() => undefined)
+      this.chat = async (message, history) => {
+        const ids = await chunkIdsFor(message)
+        return this.postChat(chatBase, message, history, { chunk_ids: ids })
+      }
+    }
   }
 
   /** full url for an api path (or its json file in static mode) */
@@ -138,12 +150,13 @@ export class ApiSource implements DataSource {
   }
 
   /** sends a message to the chatbot, last 10 messages go as history */
-  private async postChat(message: string, history: ChatTurn[]): Promise<ChatReply> {
-    const r = await fetch(`${this.base}/api/chat`, {
+  private async postChat(base: string, message: string, history: ChatTurn[], extra: object = {}): Promise<ChatReply> {
+    const r = await fetch(`${base}/api/chat`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ message, history: history.slice(-10) }),
+      body: JSON.stringify({ message, history: history.slice(-10), ...extra }),
     })
+    if (r.status === 404 && base !== this.base) throw new Error('The chatbot is not deployed with this site.')
     if (!r.ok) {
       const body = await r.json().catch(() => ({ detail: r.statusText }))
       throw new Error(typeof body.detail === 'string' ? body.detail : `HTTP ${r.status}`)

@@ -1,5 +1,10 @@
 """the tools the chatbot can call. they just read numbers out of the poller snapshot and
-the analog storm library, nothing new gets calculated here
+the analog storm library, nothing new gets calculated here.
+
+the vercel chat function (web/api/chat.py) has no numpy/pandas, so it gets a small
+snapshot from chat_snapshot() instead: the analog search is already done in it (by the
+github action that publishes the forecast), and the location lookup only needs
+aurora.boundary.
 """
 
 from __future__ import annotations
@@ -8,8 +13,7 @@ import json
 from functools import lru_cache
 from pathlib import Path
 
-from aurora import serve
-from aurora.analogs import ANALOG_FEATURES, AnalogLibrary
+from aurora.boundary import boundary_at
 
 ROOT = Path(__file__).resolve().parents[1]
 ANALOG_LIBRARY = ROOT / "models" / "analog_library.parquet"
@@ -67,8 +71,10 @@ def load_snapshot(path: Path | None = None) -> dict:
 
 
 @lru_cache(maxsize=1)
-def analog_library() -> AnalogLibrary:
+def analog_library():
     """loads the past storm library (only once)"""
+    from aurora.analogs import AnalogLibrary
+
     return AnalogLibrary.load(ANALOG_LIBRARY)
 
 
@@ -110,7 +116,7 @@ def get_current_forecast(snap: dict, lat: float | None = None, lon: float | None
     if lat is not None and lon is not None:
         o = snap["ovals"]["now"]
         out["location"] = {"lat": lat, "lon": lon, "valid_at": o["valid_at"],
-                           **serve.boundary_at(o, lat, lon),
+                           **boundary_at(o, lat, lon),
                            "boundary_lat_range_meaning": "edges from the per-cell 90% flux "
                            "intervals; not a calibrated interval for the edge itself",
                            "edge_definition": "electron energy flux >= 0.25 mW m^-2; typical "
@@ -121,9 +127,16 @@ def get_current_forecast(snap: dict, lat: float | None = None, lon: float | None
 
 def find_analog_storms(snap: dict, k: int | None = 5) -> dict:
     """tool: the k past storms that started in conditions most like right now"""
+    k = max(1, min(int(k or 5), 10))
+    if PRECOMPUTED_ANALOGS in snap:  # light snapshot from chat_snapshot(): already searched
+        out = dict(snap[PRECOMPUTED_ANALOGS])
+        out["analogs"] = out["analogs"][:k]
+        return out
+    from aurora.analogs import ANALOG_FEATURES
+
     x = snap["kpdst_features"]
     cond = {f: x.get(f) for f in ANALOG_FEATURES}
-    r = analog_library().query(cond, k=max(1, min(int(k or 5), 10)))
+    r = analog_library().query(cond, k=k)
     storms = [{"start": f"{s.start:%Y-%m-%d %H:%M} UTC", "peak_kp": round(float(s.peak_kp), 2),
                "min_dst_nt": float(s.min_dst_nt), "g_level": int(s.g_level),
                "duration_h": int(s.duration_h), "distance": round(float(s.distance), 2)}
@@ -132,6 +145,23 @@ def find_analog_storms(snap: dict, k: int | None = 5) -> dict:
             "method": "nearest neighbours (standardised Euclidean distance) on onset-hour "
             "conditions over 1,854 catalog storms; distance ~0 = very similar, >1 = loosely similar",
             "caution": "Analogs show what happened after similar conditions; they are not a forecast."}  # fmt: skip
+
+
+PRECOMPUTED_ANALOGS = "analog_storms_top10"
+
+
+def chat_snapshot(snap: dict) -> dict:
+    """the part of a poller snapshot the tools need, with the analog search already run.
+    small json the vercel chat function can use without numpy or pandas"""
+    o = snap["ovals"]["now"]
+    return {
+        "generated_at": snap["generated_at"],
+        "conditions": snap["conditions"],
+        "kpdst": snap["kpdst"],
+        "notes": snap.get("notes", []),
+        "ovals": {"now": {"valid_at": o["valid_at"], "boundary": o["boundary"]}},
+        PRECOMPUTED_ANALOGS: find_analog_storms(snap, k=10),
+    }
 
 
 TOOLS = {"get_current_forecast": get_current_forecast, "find_analog_storms": find_analog_storms}

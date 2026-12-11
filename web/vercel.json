@@ -1,0 +1,8 @@
+{
+  "functions": {
+    "api/chat.py": {
+      "maxDuration": 60,
+      "excludeFiles": "{node_modules/**,public/**,src/**,dist/**,.vercel/**}"
+    }
+  }
+}

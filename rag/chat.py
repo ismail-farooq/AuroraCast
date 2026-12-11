@@ -64,6 +64,18 @@ def groq_client():
     return Groq(api_key=key)
 
 
+def http_error(exc: Exception) -> tuple[int, str] | None:
+    """turns a groq error into (http status, readable message); None if it isnt one"""
+    status = getattr(exc, "status_code", None)
+    if status == 429:
+        m = re.search(r"try again in ([\dhms.]+)", str(exc))
+        wait = f" Try again in {m.group(1).rstrip('.')}." if m else ""
+        return 429, f"The chat model's Groq rate limit is reached.{wait}"
+    if status is not None:
+        return 502, f"Groq API error (HTTP {status})."
+    return None
+
+
 def answer(message: str, history: list[dict] | None = None, client=None, snap: dict | None = None,
            search=route.retrieve, model: str | None = None) -> ChatResult:  # fmt: skip
     """answers one message. client, snap and search can be swapped out for tests"""
